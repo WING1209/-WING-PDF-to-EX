@@ -35,7 +35,7 @@
     transition:background .15s, transform .15s;
   }
   .drop.over{background:var(--surface); transform:scale(1.01)}
-  .drop:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+  .drop:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
   .drop strong{display:block;font-size:1.1rem;margin-bottom:4px}
   .drop span{color:var(--sub);font-size:.9rem}
   .file{margin-top:12px;font-size:.92rem;color:var(--sub);word-break:break-all}
@@ -68,6 +68,10 @@
   td.rn{background:var(--accent-soft);color:var(--sub);text-align:right;position:sticky;left:0}
   td.num{text-align:right;font-variant-numeric:tabular-nums}
   .empty{color:var(--sub);padding:20px;text-align:center}
+  details.gv{margin-bottom:12px;border:1px solid var(--line);border-radius:6px;padding:8px 12px}
+  details.gv summary{cursor:pointer;font-weight:600;font-size:.9rem}
+  details.gv .holder{overflow:auto;max-height:420px;margin-top:8px}
+  details.gv canvas{max-width:100%;height:auto;display:block;background:#fff}
   footer{color:var(--sub);font-size:.8rem;margin-top:8px}
   footer ul{margin:6px 0 0;padding-left:1.2em}
   @media (prefers-reduced-motion: reduce){.drop{transition:none}}
@@ -76,7 +80,7 @@
 <body>
 <div class="wrap">
   <h1>PDF → Excel 変換</h1>
-  <p class="lead">PDF内の文字を位置から読み取り、行と列を自動で判別して .xlsx に変換します。スキャンPDFや画像(JPG/PNG)もOCRで読み取れます。ファイルはブラウザ内だけで処理され、外部に送信されません(OCRの言語データのみ、初回にCDNから取得します)。</p>
+  <p class="lead">PDF内の文字を位置から読み取り、行と列を自動で判別して .xlsx に変換します。スキャンPDF(FAXなど)や画像(JPG/PNG)は、表の罫線(格子)を検出して、マス目ごとにOCRで読み取るので、行や列がずれません。ファイルはブラウザ内だけで処理され、外部に送信されません(OCRの言語データのみ、初回にCDNから取得します)。</p>
 
   <div class="panel">
     <div id="drop" class="drop" tabindex="0" role="button" aria-label="PDFまたは画像ファイルを選択">
@@ -109,7 +113,21 @@
         <small>初回は言語データ(十数MB)の読み込みに時間がかかります。</small>
       </div>
       <div class="opt">
-        <label class="t" for="mode">セル分割モード</label>
+        <label class="t" for="layout">OCRページの表の読み取り方</label>
+        <select id="layout">
+          <option value="grid" selected>罫線を検出してマス目どおりに割り当て(推奨)</option>
+          <option value="text">文字の位置から判別(罫線のない書類向け)</option>
+        </select>
+        <small>罫線が見つからないページは、自動で「文字の位置から判別」に切り替わります。変更すると読み込み直します。</small>
+      </div>
+      <div class="opt">
+        <label class="check"><input id="digits" type="checkbox" checked><span><b>数字の列は数字だけで再読み取り</b><small>車番や金額など数字ばかりの列を、数字専用で読み直して精度を上げます。(少し時間がかかります)</small></span></label>
+      </div>
+      <div class="opt">
+        <label class="check"><input id="outside" type="checkbox" checked><span><b>表の外側の文字も読み取る</b><small>表の上の見出しや、下の合計・メッセージなどを、表の列に合わせて前後の行に入れます。</small></span></label>
+      </div>
+      <div class="opt">
+        <label class="t" for="mode">セル分割モード(文字位置で判別する場合)</label>
         <select id="mode">
           <option value="auto" selected>自動判別(表の列を検出)</option>
           <option value="line">1行=1セル(列に分けない)</option>
@@ -154,14 +172,19 @@
 
   <div class="panel" id="previewPanel" hidden>
     <div class="tabs" id="tabs" role="group" aria-label="プレビューするページ"></div>
+    <details class="gv" id="gridView" hidden>
+      <summary>罫線の検出結果を確認(赤=縦線 / 青=横線)</summary>
+      <div class="holder" id="gridHolder"></div>
+    </details>
     <div class="scroll"><table id="tbl"></table></div>
   </div>
 
   <footer>
     使い方のヒント
     <ul>
-      <li>列が細かく分かれすぎる場合は「列を分ける間隔」を大きく、くっつく場合は小さくしてください。</li>
-      <li>設定を変えるとプレビューはすぐに更新されます(PDFの再読み込みは不要です)。</li>
+      <li>スキャン書類は「罫線を検出してマス目どおりに割り当て」のまま読み込むと、空欄のマスも空欄のまま、行・列がずれずにExcelに入ります。</li>
+      <li>罫線の検出結果は、プレビュー上の「罫線の検出結果を確認」で見られます。線がずれている場合は、まっすぐスキャンし直すか、解像度の高いPDFでお試しください。</li>
+      <li>文字位置で判別する場合は、列が細かく分かれすぎるなら「列を分ける間隔」を大きく、くっつくなら小さくしてください(設定を変えるとプレビューはすぐ更新されます)。</li>
       <li>プレビューは各ページ先頭200行まで表示します。ダウンロードするExcelには全行が入ります。</li>
       <li>OCRは精度が100%ではありません。薄い文字や小さい文字は誤認識しやすいので、出力後に確認してください。</li>
     </ul>
@@ -172,15 +195,206 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script>
+/* ===== 罫線検出コア(ブラウザ/Node 共通の純関数) ===== */
+const GridCore=(function(){
+  'use strict';
+
+  function otsu(gray){
+    const hist=new Uint32Array(256);
+    for(let i=0;i<gray.length;i++) hist[gray[i]]++;
+    const total=gray.length; let sum=0;
+    for(let t=0;t<256;t++) sum+=t*hist[t];
+    let sumB=0,wB=0,best=-1,th=128;
+    for(let t=0;t<256;t++){
+      wB+=hist[t]; if(!wB) continue;
+      const wF=total-wB; if(!wF) break;
+      sumB+=t*hist[t];
+      const mB=sumB/wB, mF=(sum-sumB)/wF;
+      const v=wB*wF*(mB-mF)*(mB-mF);
+      if(v>best){best=v;th=t;}
+    }
+    return Math.min(215,Math.max(60,th));
+  }
+
+  function binarize(gray){
+    const th=otsu(gray), bin=new Uint8Array(gray.length);
+    for(let i=0;i<gray.length;i++) bin[i]=gray[i]<=th?1:0;
+    return bin;
+  }
+
+  /* 傾き推定: 横線の傾き n (v=y-n*x) と縦線の傾き m (u=x-m*y) を別々に求める(FAXの送り傾き・ゆがみ対策) */
+  function estimateTilt(bin,w,h){
+    const f=Math.max(1,Math.round(w/1400));
+    const sw=Math.floor(w/f), sh=Math.floor(h/f);
+    const g=new Uint8Array(sw*sh);
+    for(let y=0;y<sh*f;y++){
+      const sy=(y/f)|0, row=y*w;
+      for(let x=0;x<sw*f;x++){ if(bin[row+x]) g[sy*sw+((x/f)|0)]=1; }
+    }
+    const px=[],py=[];
+    for(let y=0;y<sh;y++) for(let x=0;x<sw;x++) if(g[y*sw+x]){px.push(x);py.push(y);}
+    const n=px.length;
+    if(n<200) return {m:0,n:0};
+    const PX=Int32Array.from(px), PY=Int32Array.from(py);
+    const hist=new Float64Array(sw+sh+sw*0.1+sh*0.1+200);
+    function sharp(a,b,k){            // a: 主座標, b: 傾きを掛ける座標, k: 傾き
+      const off=Math.ceil(Math.abs(k)*Math.max(sw,sh))+5;
+      hist.fill(0);
+      for(let i=0;i<n;i++){ hist[Math.round(a[i]-k*b[i])+off]++; }
+      let sc=0; for(let i=0;i<hist.length;i++) sc+=hist[i]*hist[i];
+      return sc;
+    }
+    function search(a,b){
+      let best=0,bs=-1;
+      for(let k=-0.05;k<=0.0501;k+=0.002){ const s=sharp(a,b,k); if(s>bs){bs=s;best=k;} }
+      const c0=best;
+      for(let k=c0-0.002;k<=c0+0.00201;k+=0.0003){ const s=sharp(a,b,k); if(s>bs){bs=s;best=k;} }
+      return best;
+    }
+    return {n:search(PY,PX), m:search(PX,PY)};
+  }
+
+  /* 傾きを補正した新しいグレー画像を返す(はみ出し部分は白) */
+  function warp(gray,w,h,m,n){
+    const out=new Uint8Array(w*h); out.fill(255);
+    const cx=w/2, cy=h/2, det=1-m*n;
+    for(let v=0;v<h;v++){
+      const V=v-cy;
+      for(let u=0;u<w;u++){
+        const U=u-cx;
+        const X=(U+m*V)/det+cx, Y=(V+n*U)/det+cy;
+        const x0=Math.floor(X), y0=Math.floor(Y);
+        if(x0<0||y0<0||x0>=w-1||y0>=h-1) continue;
+        const fx=X-x0, fy=Y-y0, i=y0*w+x0;
+        out[v*w+u]=gray[i]*(1-fx)*(1-fy)+gray[i+1]*fx*(1-fy)+gray[i+w]*(1-fx)*fy+gray[i+w+1]*fx*fy;
+      }
+    }
+    return out;
+  }
+
+  /* 水平方向の連続した黒(隙間 gap まで許容)が minLen 以上の画素を 1 にする */
+  function hRuns(bin,w,h,minLen,gap){
+    const m=new Uint8Array(w*h);
+    for(let y=0;y<h;y++){
+      const row=y*w; let s=-1,last=-10;
+      for(let x=0;x<w;x++){
+        if(bin[row+x]){
+          if(s<0){s=x;}
+          else if(x-last-1>gap){ if(last-s+1>=minLen) m.fill(1,row+s,row+last+1); s=x; }
+          last=x;
+        }
+      }
+      if(s>=0 && last-s+1>=minLen) m.fill(1,row+s,row+last+1);
+    }
+    return m;
+  }
+  function vRuns(bin,w,h,minLen,gap){
+    const m=new Uint8Array(w*h);
+    for(let x=0;x<w;x++){
+      let s=-1,last=-10;
+      for(let y=0;y<h;y++){
+        if(bin[y*w+x]){
+          if(s<0){s=y;}
+          else if(y-last-1>gap){ if(last-s+1>=minLen){ for(let k=s;k<=last;k++) m[k*w+x]=1; } s=y; }
+          last=y;
+        }
+      }
+      if(s>=0 && last-s+1>=minLen){ for(let k=s;k<=last;k++) m[k*w+x]=1; }
+    }
+    return m;
+  }
+
+  function cluster(prof,thr,maxGap){
+    const out=[]; let cur=null;
+    for(let i=0;i<prof.length;i++){
+      if(prof[i]>=thr){
+        if(cur && i-cur.b-1<=maxGap){ cur.b=i; cur.sw+=prof[i]; cur.sx+=prof[i]*i; if(prof[i]>cur.peak) cur.peak=prof[i]; }
+        else { if(cur) out.push(cur); cur={a:i,b:i,sw:prof[i],sx:prof[i]*i,peak:prof[i]}; }
+      }
+    }
+    if(cur) out.push(cur);
+    out.forEach(c=>{ c.c=c.sx/c.sw; let k=0; for(let i=c.a;i<=c.b;i++) if(prof[i]>=0.5*c.peak) k++; c.t=Math.max(1,k); c.span=c.b-c.a+1; });
+    return out;
+  }
+
+  /* 表の罫線を検出。見つからなければ null */
+  function detectGrid(bin,w,h){
+    const big=Math.max(w,h);
+    const gapV=1;                                   // 縦線は連続性を厳しく見る(同じ位置に並ぶ「1」などを線と誤認しない)
+    const gapH=Math.max(2,Math.round(w/1000));
+    const Lv=Math.max(40,Math.round(0.03*big));
+    const vm=vRuns(bin,w,h,Lv,gapV);
+    const colSum=new Int32Array(w);
+    for(let y=0;y<h;y++){ const r=y*w; for(let x=0;x<w;x++) if(vm[r+x]) colSum[x]++; }
+    const maxThick=Math.max(10,Math.round(w*0.006));
+    let cl=cluster(colSum,Lv,2).filter(c=>c.span<=maxThick);
+    if(cl.length<2) return null;
+    const mass=Math.max.apply(null,cl.map(c=>c.sw));
+    cl=cl.filter(c=>c.sw>=0.4*mass);      // 同じ位置に並ぶ文字(「1」など)は線の長さに満たないので除外
+    if(cl.length<2) return null;
+
+    // 各縦線の縦方向の範囲
+    function yRange(c){
+      let y0=h,y1=-1;
+      for(let y=0;y<h;y++){ const r=y*w; let hit=false; for(let x=c.a;x<=c.b;x++) if(vm[r+x]){hit=true;break;} if(hit){ if(y<y0)y0=y; y1=y; } }
+      return [y0,y1];
+    }
+    cl.forEach(c=>{ const r=yRange(c); c.y0=r[0]; c.y1=r[1]; });
+    const ref=cl.reduce((a,b)=>(b.sw>a.sw?b:a));
+    const refLen=ref.y1-ref.y0;
+    cl=cl.filter(c=>{ const ov=Math.min(c.y1,ref.y1)-Math.max(c.y0,ref.y0); return ov>=0.6*refLen; });
+    if(cl.length<2) return null;
+    const yTop=Math.min.apply(null,cl.map(c=>c.y0)), yBot=Math.max.apply(null,cl.map(c=>c.y1));
+    const xL=cl[0].c, xR=cl[cl.length-1].c;
+    if(xR-xL<big*0.1) return null;
+
+    // 横線
+    const Lh=Math.max(60,Math.round(0.02*w));
+    const hm=hRuns(bin,w,h,Lh,gapH);
+    const x0=Math.max(0,Math.round(xL)), x1=Math.min(w-1,Math.round(xR));
+    const rowSum=new Int32Array(h);
+    const ya=Math.max(0,yTop-12), yb=Math.min(h-1,yBot+12);
+    for(let y=ya;y<=yb;y++){ const r=y*w; let s=0; for(let x=x0;x<=x1;x++) s+=hm[r+x]; rowSum[y]=s; }
+    const hl=cluster(rowSum,0.6*(x1-x0),2);
+    if(hl.length<2) return {vlines:cl,hlines:[],xL:xL,xR:xR,yTop:yTop,yBot:yBot};
+    return {vlines:cl.map(c=>({c:c.c,t:c.t})),hlines:hl.map(c=>({c:c.c,t:c.t})),xL:xL,xR:xR,yTop:yTop,yBot:yBot};
+  }
+
+  /* 罫線からセル矩形(行×列)を作る */
+  function buildCells(g){
+    const hl=g.hlines.slice(), vl=g.vlines;
+    const ts=hl.map(l=>l.t).sort((a,b)=>a-b), medT=ts[ts.length>>1]||3;
+    const rows=[];
+    for(let i=0;i<hl.length-1;i++){
+      const a=hl[i], b=hl[i+1];
+      rows.push({y0:a.c+Math.ceil(a.t/2)+1, y1:b.c-Math.ceil(b.t/2)-1});
+    }
+    const hs=rows.map(r=>r.y1-r.y0).sort((a,b)=>a-b), medH=hs[hs.length>>1]||0;
+    const keep=rows.filter(r=>r.y1-r.y0>=Math.max(8,medH*0.4));
+    const cols=[];
+    for(let j=0;j<vl.length-1;j++){
+      const a=vl[j], b=vl[j+1];
+      cols.push({x0:a.c+Math.ceil(a.t/2)+1, x1:b.c-Math.ceil(b.t/2)-1});
+    }
+    return {rows:keep,cols:cols.filter(c=>c.x1-c.x0>=4),medH:medH};
+  }
+
+  return {otsu,binarize,estimateTilt,warp,hRuns,vRuns,cluster,detectGrid,buildCells};
+})();
+
+
+</script>
+<script>
 (function(){
   'use strict';
   const $ = id => document.getElementById(id);
   const drop=$('drop'), fileIn=$('file'), fileInfo=$('fileInfo'), prog=$('prog');
   const dl=$('dl'), statusEl=$('status'), previewPanel=$('previewPanel'), tabs=$('tabs'), tbl=$('tbl');
+  const gridView=$('gridView'), gridHolder=$('gridHolder');
   const ctl={mode:$('mode'),gap:$('gap'),colTol:$('colTol'),yTol:$('yTol'),sheetMode:$('sheetMode'),num:$('num')};
 
-  let pdfName='', pages=[];   // pages: [{no, items:[{s,x,y,w,h}]}]
-  let results=[];             // [{no, grid}]
+  let pdfName='', pages=[];   // pages: [{no, items, ocr, gp}]  gp = 罫線ベースで読んだページ
+  let results=[];             // [{no, ocr, grid, prev}]
   let current=0;
 
   if(!window.pdfjsLib || !window.XLSX){
@@ -190,6 +404,7 @@
   }
 
   function setStatus(t,cls){ statusEl.textContent=t; statusEl.className='status'+(cls?' '+cls:''); }
+  const tick=()=>new Promise(r=>setTimeout(r,0));
 
   /* ---------- ファイル入力 ---------- */
   drop.addEventListener('click',()=>fileIn.click());
@@ -200,34 +415,88 @@
   fileIn.addEventListener('change',()=>{ if(fileIn.files[0]) load(fileIn.files[0]); });
 
   /* ---------- OCR ---------- */
-  const ocr={mode:$('ocrMode'),lang:$('ocrLang')};
+  const ocr={mode:$('ocrMode'),lang:$('ocrLang'),layout:$('layout'),digits:$('digits'),outside:$('outside')};
   const cancelBtn=$('cancel');
-  let lastFile=null, runId=0, ocrWorker=null, ocrWorkerLang='', ocrProgCb=null, note='';
+  let lastFile=null, runId=0, ocrProgCb=null, note='';
+  let pool=[], poolLang='', digitPool=[];
 
   const isPdf=f=>/\.pdf$/i.test(f.name)||f.type==='application/pdf';
   const isImage=f=>/^image\//.test(f.type)||/\.(png|jpe?g|bmp|webp|gif|tiff?)$/i.test(f.name);
 
-  async function getWorker(lang){
+  function poolSize(){
+    const mobile=/iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+    const hc=navigator.hardwareConcurrency||4;
+    return mobile ? 2 : Math.max(1,Math.min(4,hc-1));
+  }
+  async function killPool(){
+    const all=pool.concat(digitPool); pool=[]; digitPool=[]; poolLang='';
+    for(const w of all){ try{ await w.terminate(); }catch(e){} }
+  }
+  async function setPsm(w,psm){
+    if(w._psm===String(psm)) return;
+    await w.setParameters({tessedit_pageseg_mode:String(psm)});
+    w._psm=String(psm);
+  }
+  async function ensurePool(lang){
     if(!window.Tesseract) throw new Error('OCRライブラリを読み込めませんでした。ネットワーク接続を確認してください。');
-    if(ocrWorker && ocrWorkerLang===lang) return ocrWorker;
-    if(ocrWorker){ try{ await ocrWorker.terminate(); }catch(e){} ocrWorker=null; }
-    ocrWorker=await Tesseract.createWorker(lang,1,{logger:m=>{ if(ocrProgCb) ocrProgCb(m); }});
-    ocrWorkerLang=lang;
-    return ocrWorker;
+    if(pool.length && poolLang===lang) return;
+    await killPool();
+    const mk=i=>Tesseract.createWorker(lang,1,{logger:m=>{ if(i===0 && ocrProgCb) ocrProgCb(m); }});
+    const first=await mk(0);              // 先に1つ作って言語データをキャッシュさせる
+    const n=poolSize();
+    const rest=await Promise.all(Array.from({length:n-1},(_,i)=>mk(i+1)));
+    pool=[first].concat(rest); poolLang=lang;
+  }
+  async function ensureDigitPool(){
+    if(digitPool.length) return;
+    const n=Math.min(2,poolSize());
+    digitPool=await Promise.all(Array.from({length:n},async()=>{
+      const w=await Tesseract.createWorker('eng',1,{});
+      await w.setParameters({tessedit_pageseg_mode:'7',tessedit_char_whitelist:'0123456789,.+-/'});
+      w._psm='7';
+      return w;
+    }));
+  }
+  async function runPool(workers,tasks,fn,onProgress,id){
+    let idx=0, done=0;
+    await Promise.all(workers.map(async w=>{
+      while(idx<tasks.length){
+        if(id!==runId) return;
+        const t=tasks[idx++];
+        try{ await fn(w,t); }catch(e){ console.warn(e); }
+        done++; onProgress(done,tasks.length);
+      }
+    }));
   }
 
+  const SYMBOL_ONLY=/^[|｜│┃¦∟└┗_\-—―ー~\[\]\(\)\{\}.,:;'"`]+$/;
+  const CJK='\\u3000-\\u303f\\u3040-\\u30ff\\u3400-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef';
+  const reCjkGap=new RegExp('(['+CJK+'])\\s+(?=['+CJK+'])','g');
+  const reEdge=/^[\s|｜│┃¦∟└┗_\[\]]+|[\s|｜│┃¦∟└┗_\[\]]+$/g;
+  function tidy(s){
+    s=String(s||'').replace(/[\r\n\t]+/g,' ').replace(reEdge,'');
+    s=s.replace(reCjkGap,'$1');                 // 日本語どうしの間の余計な空白を削除
+    return s.replace(/\s{2,}/g,' ').trim();
+  }
+  function tidyDigits(s){
+    return String(s||'').replace(/\s+/g,'').replace(/^[-\/.,+]+|[-\/.,]+$/g,'');
+  }
+
+  /* 文字位置ベースのOCR(罫線がないページ・従来方式) */
   async function ocrCanvas(canvas,scale,lang,label,id){
     ocrProgCb=m=>{
       if(id!==runId) return;
       if(/recogniz/.test(m.status||'')) setStatus(label+': 文字を認識中... '+Math.round((m.progress||0)*100)+'%');
       else setStatus(label+': OCRの準備中(初回は言語データの読み込みに時間がかかります)');
     };
-    const w=await getWorker(lang);
+    await ensurePool(lang);
+    const w=pool[0];
+    await setPsm(w,3);
     const res=await w.recognize(canvas);
     const items=[];
     for(const wd of (res.data.words||[])){
       const s=(wd.text||'').trim();
-      if(!s || wd.confidence<30) continue;
+      if(!s || wd.confidence<30 || SYMBOL_ONLY.test(s)) continue;   // 罫線「|」の誤認識(∟ など)は捨てる
       const b=wd.bbox;
       items.push({s:s,x:b.x0/scale,y:-b.y1/scale,w:(b.x1-b.x0)/scale,h:Math.max(1,(b.y1-b.y0)/scale)});
     }
@@ -236,49 +505,245 @@
 
   async function renderCanvas(page){
     const base=page.getViewport({scale:1});
-    const scale=Math.min(2.5,4500/Math.max(base.width,base.height));
+    const scale=Math.min(4,3200/Math.max(base.width,base.height));
     const vp=page.getViewport({scale:scale});
     const cv=document.createElement('canvas');
     cv.width=Math.ceil(vp.width); cv.height=Math.ceil(vp.height);
-    await page.render({canvasContext:cv.getContext('2d'),viewport:vp}).promise;
+    const ctx=cv.getContext('2d');
+    ctx.fillStyle='#fff'; ctx.fillRect(0,0,cv.width,cv.height);
+    await page.render({canvasContext:ctx,viewport:vp}).promise;
     return {cv:cv,scale:scale};
+  }
+
+  /* ---------- 罫線ベース(格子)のOCR ---------- */
+  function canvasToGray(cv){
+    const w=cv.width,h=cv.height;
+    const d=cv.getContext('2d',{willReadFrequently:true}).getImageData(0,0,w,h).data;
+    const g=new Uint8Array(w*h);
+    for(let i=0,j=0;i<g.length;i++,j+=4) g[i]=(d[j]*77+d[j+1]*150+d[j+2]*29)>>8;
+    return g;
+  }
+  function grayToCanvas(g,w,h){
+    const cv=document.createElement('canvas'); cv.width=w; cv.height=h;
+    const ctx=cv.getContext('2d'); const im=ctx.createImageData(w,h); const d=im.data;
+    for(let i=0,j=0;i<g.length;i++,j+=4){ d[j]=d[j+1]=d[j+2]=g[i]; d[j+3]=255; }
+    ctx.putImageData(im,0,0);
+    return cv;
+  }
+
+  /* 1マス分の画像を作る(端に残った罫線のかけらを削ってから拡大) */
+  function makeCell(gray,w,r,th){
+    let x0=r.x0,x1=r.x1,y0=r.y0,y1=r.y1;
+    const dk=(x,y)=>gray[y*w+x]<=th;
+    for(let k=0;k<8 && y1-y0>6;k++){ let c=0; for(let x=x0;x<=x1;x++) if(dk(x,y0)) c++; if(c>0.5*(x1-x0+1)) y0++; else break; }
+    for(let k=0;k<8 && y1-y0>6;k++){ let c=0; for(let x=x0;x<=x1;x++) if(dk(x,y1)) c++; if(c>0.5*(x1-x0+1)) y1--; else break; }
+    for(let k=0;k<8 && x1-x0>6;k++){ let c=0; for(let y=y0;y<=y1;y++) if(dk(x0,y)) c++; if(c>0.5*(y1-y0+1)) x0++; else break; }
+    for(let k=0;k<8 && x1-x0>6;k++){ let c=0; for(let y=y0;y<=y1;y++) if(dk(x1,y)) c++; if(c>0.5*(y1-y0+1)) x1--; else break; }
+    const cw=x1-x0+1, ch=y1-y0+1;
+    if(cw<4||ch<4) return null;
+    const small=document.createElement('canvas'); small.width=cw; small.height=ch;
+    const sctx=small.getContext('2d'); const im=sctx.createImageData(cw,ch); const d=im.data;
+    for(let y=0;y<ch;y++) for(let x=0;x<cw;x++){ const v=gray[(y0+y)*w+x0+x], j=(y*cw+x)*4; d[j]=d[j+1]=d[j+2]=v; d[j+3]=255; }
+    sctx.putImageData(im,0,0);
+    const k=Math.max(1,Math.min(2.5,46/ch)), pad=16;
+    const out=document.createElement('canvas');
+    out.width=Math.round(cw*k)+pad*2; out.height=Math.round(ch*k)+pad*2;
+    const octx=out.getContext('2d');
+    octx.fillStyle='#fff'; octx.fillRect(0,0,out.width,out.height);
+    octx.imageSmoothingEnabled=true; octx.imageSmoothingQuality='high';
+    octx.drawImage(small,pad,pad,Math.round(cw*k),Math.round(ch*k));
+    small.width=small.height=0;
+    return out;
+  }
+
+  const DIGITLIKE=/^[0-9][0-9,.+\-\/]*$/;
+  function digitColumns(cells,ncol){
+    const res=[];
+    for(let j=0;j<ncol;j++){
+      let tot=0,dig=0;
+      for(const row of cells){ const t=row[j]; if(t){ tot++; if(DIGITLIKE.test(t.replace(/\s/g,''))) dig++; } }
+      res.push(tot>=3 && dig/tot>=0.6);
+    }
+    return res;
+  }
+  /* 数字列の細かい補正: 「30.000」→「30,000」、「390241」→「3902+1」 など、その列の多数派の形にそろえる */
+  function polishNumbers(cells,isDig){
+    isDig.forEach((flag,j)=>{
+      if(!flag) return;
+      const vals=cells.map(r=>r[j]).filter(Boolean);
+      const comma=vals.filter(v=>/^\d{1,3}(,\d{3})+$/.test(v)).length;
+      const plus=vals.filter(v=>/^\d{3,4}\+\d$/.test(v)).length;
+      cells.forEach(row=>{
+        let v=row[j]; if(!v) return;
+        if(comma>=0.5*vals.length && /^\d{1,3}[.,]\d{3}$/.test(v)) v=v.replace('.',',');
+        if(plus>=0.4*vals.length && !/\+/.test(v)){ const m=v.match(/^(\d{3,4})[41](\d)$/); if(m) v=m[1]+'+'+m[2]; }
+        row[j]=v;
+      });
+    });
+  }
+
+  function previewCanvas(gray,w,h,g,cc){
+    const W=1000, k=W/w;
+    const c=document.createElement('canvas'); c.width=W; c.height=Math.round(h*k);
+    const ctx=c.getContext('2d');
+    const full=grayToCanvas(gray,w,h);
+    ctx.drawImage(full,0,0,c.width,c.height);
+    full.width=full.height=0;
+    ctx.lineWidth=1.5;
+    ctx.strokeStyle='#e0301e';
+    g.vlines.forEach(l=>{ ctx.beginPath(); ctx.moveTo(l.c*k,g.yTop*k); ctx.lineTo(l.c*k,g.yBot*k); ctx.stroke(); });
+    ctx.strokeStyle='#1e50e0';
+    g.hlines.forEach(l=>{ ctx.beginPath(); ctx.moveTo(g.xL*k,l.c*k); ctx.lineTo(g.xR*k,l.c*k); ctx.stroke(); });
+    return c;
+  }
+
+  /* 1ページを罫線ベースで読む。罫線が見つからなければ null */
+  async function gridOcr(cv,lang,label,id,fl){
+    const w=cv.width,h=cv.height;
+    setStatus(label+': 罫線を検出中...');
+    await tick();
+    let gray=canvasToGray(cv);
+    let bin=GridCore.binarize(gray);
+    const tl=GridCore.estimateTilt(bin,w,h);
+    if(Math.abs(tl.m)>0.0004||Math.abs(tl.n)>0.0004){ gray=GridCore.warp(gray,w,h,tl.m,tl.n); bin=GridCore.binarize(gray); }
+    if(id!==runId) return null;
+    const g=GridCore.detectGrid(bin,w,h);
+    if(!g||g.hlines.length<2) return null;
+    const cc=GridCore.buildCells(g);
+    const nr=cc.rows.length, ncol=cc.cols.length;
+    if(nr<1||ncol<2) return null;
+    const th=Math.min(215,Math.max(60,GridCore.otsu(gray)));
+
+    // マスごとの矩形と、文字(黒い画素)があるかどうか
+    const rects=[], tasks=[];
+    const cells=Array.from({length:nr},()=>Array(ncol).fill(''));
+    for(let i=0;i<nr;i++){
+      rects.push([]);
+      for(let j=0;j<ncol;j++){
+        const r={x0:Math.round(cc.cols[j].x0+2),x1:Math.round(cc.cols[j].x1-2),y0:Math.round(cc.rows[i].y0+2),y1:Math.round(cc.rows[i].y1-2)};
+        r.x0=Math.max(0,r.x0); r.y0=Math.max(0,r.y0); r.x1=Math.min(w-1,r.x1); r.y1=Math.min(h-1,r.y1);
+        rects[i].push(r);
+        if(r.x1-r.x0<4||r.y1-r.y0<4) continue;
+        let ink=0;
+        for(let y=r.y0;y<=r.y1;y++){ const row=y*w; for(let x=r.x0;x<=r.x1;x++) if(gray[row+x]<=th) ink++; }
+        const area=(r.x1-r.x0+1)*(r.y1-r.y0+1), rh=r.y1-r.y0+1;
+        if(ink<Math.max(10,0.012*rh*rh) || ink/area>0.65) continue;   // 空欄 or 黒ベタ
+        tasks.push({i:i,j:j});
+      }
+    }
+
+    // 1回目: マス目ごとに日本語+英語でOCR
+    setStatus(label+': OCRの準備中(初回は言語データの読み込みに時間がかかります)');
+    ocrProgCb=m=>{ if(id===runId && !/recogniz/.test(m.status||'')) setStatus(label+': OCRの準備中(初回は言語データの読み込みに時間がかかります)'); };
+    await ensurePool(lang);
+    for(const w0 of pool) await setPsm(w0,7);
+    const total=tasks.length;
+    await runPool(pool,tasks,async(wk,t)=>{
+      const c=makeCell(gray,w,rects[t.i][t.j],th);
+      if(!c) return;
+      const res=await wk.recognize(c);
+      cells[t.i][t.j]=tidy(res.data.text);
+      c.width=c.height=0;
+    },(d,n)=>{ if(id===runId) setStatus(label+': マス目を読み取り中... '+d+' / '+n); },id);
+    if(id!==runId) return null;
+
+    // 2回目: 数字ばかりの列は数字専用で読み直す
+    const isDig=digitColumns(cells,ncol);
+    if(fl.digits && isDig.some(Boolean)){
+      const t2=tasks.filter(t=>isDig[t.j]);
+      setStatus(label+': 数字の列を読み直し中...');
+      await ensureDigitPool();
+      await runPool(digitPool,t2,async(wk,t)=>{
+        const c=makeCell(gray,w,rects[t.i][t.j],th);
+        if(!c) return;
+        const res=await wk.recognize(c);
+        const v=tidyDigits(res.data.text);
+        if(v) cells[t.i][t.j]=v;
+        c.width=c.height=0;
+      },(d,n)=>{ if(id===runId) setStatus(label+': 数字の列を読み直し中... '+d+' / '+n); },id);
+      if(id!==runId) return null;
+    }
+    polishNumbers(cells,isDig);
+
+    // 表の外側の文字(見出し・合計・メッセージ)
+    let out=[];
+    if(fl.outside){
+      setStatus(label+': 表の外側の文字を読み取り中...');
+      await tick();
+      const og=gray.slice();
+      const bx0=Math.max(0,Math.floor(g.xL-8)), bx1=Math.min(w-1,Math.ceil(g.xR+8));
+      const by0=Math.max(0,Math.floor(g.yTop-8)), by1=Math.min(h-1,Math.ceil(g.yBot+8));
+      const rightCut=Math.min(w-1,Math.ceil(g.xR+0.03*w));
+      for(let y=0;y<h;y++){
+        const row=y*w;
+        const inY=(y>=by0&&y<=by1);
+        const edgeY=(y<0.015*h||y>0.985*h);
+        for(let x=0;x<w;x++){
+          if(edgeY || x>rightCut || (inY && x>=bx0 && x<=bx1)) og[row+x]=255;
+        }
+      }
+      const oc=grayToCanvas(og,w,h);
+      const wk=pool[0];
+      await setPsm(wk,11);
+      const res=await wk.recognize(oc);
+      await setPsm(wk,7);
+      oc.width=oc.height=0;
+      for(const wd of (res.data.words||[])){
+        const s=tidy(wd.text);
+        if(!s || wd.confidence<55 || SYMBOL_ONLY.test(s)) continue;
+        const b=wd.bbox, cy=(b.y0+b.y1)/2;
+        if(cy>=by0 && cy<=by1) continue;                   // 表の高さの範囲にある余白の文字は捨てる
+        out.push({s:s,x:b.x0,y:-b.y1,w:b.x1-b.x0,h:Math.max(1,b.y1-b.y0)});
+      }
+    }
+    const prev=previewCanvas(gray,w,h,g,cc);
+    return {cells:cells,rowY:cc.rows.map(r=>r.y0),colX:cc.cols.map(c=>c.x0),ncols:ncol,yTop:g.yTop,yBot:g.yBot,out:out,prev:prev,nTasks:total};
   }
 
   cancelBtn.addEventListener('click',()=>{
     runId++;
-    if(ocrWorker){ try{ ocrWorker.terminate(); }catch(e){} ocrWorker=null; ocrWorkerLang=''; }
+    killPool();
     cancelBtn.hidden=true; prog.hidden=true;
     setStatus('中止しました。');
   });
 
-  [ocr.mode,ocr.lang].forEach(el=>el.addEventListener('change',()=>{ if(lastFile) load(lastFile); }));
+  [ocr.mode,ocr.lang,ocr.layout,ocr.digits,ocr.outside].forEach(el=>el.addEventListener('change',()=>{ if(lastFile) load(lastFile); }));
 
   /* ---------- 読み込み ---------- */
   async function load(file){
     if(!isPdf(file) && !isImage(file)){ setStatus('PDFまたは画像ファイルを選んでください。','err'); return; }
     lastFile=file;
     const my=++runId;
-    const om=ocr.mode.value, lang=ocr.lang.value;
+    const om=ocr.mode.value, lang=ocr.lang.value, layout=ocr.layout.value;
+    const fl={digits:ocr.digits.checked,outside:ocr.outside.checked};
     pdfName=file.name.replace(/\.[^.]+$/,'');
     fileInfo.textContent=file.name+'('+(file.size/1024/1024).toFixed(2)+' MB)';
     dl.disabled=true; previewPanel.hidden=true; pages=[]; results=[]; note='';
     setStatus('読み込み中...');
     prog.hidden=false; prog.max=1; prog.value=0; cancelBtn.hidden=false;
     try{
-      let ocrPages=0, totalItems=0;
+      let ocrPages=0, gridPages=0, totalItems=0;
       if(!isPdf(file)){
         // 画像ファイル(1ページ扱い)
         if(om==='off'){ setStatus('画像ファイルにはOCRが必要です。OCR設定を「自動」か「すべてのページ」にしてください。','warn'); return; }
         const bmp=await createImageBitmap(file);
+        const k=Math.min(3,3200/Math.max(bmp.width,bmp.height));
         const cv=document.createElement('canvas');
-        cv.width=bmp.width; cv.height=bmp.height;
+        cv.width=Math.round(bmp.width*k); cv.height=Math.round(bmp.height*k);
         const ctx=cv.getContext('2d');
         ctx.fillStyle='#fff'; ctx.fillRect(0,0,cv.width,cv.height);
-        ctx.drawImage(bmp,0,0);
-        const items=await ocrCanvas(cv,cv.width/595,lang,'画像',my);
+        ctx.imageSmoothingQuality='high';
+        ctx.drawImage(bmp,0,0,cv.width,cv.height);
+        let gp=null;
+        if(layout==='grid') gp=await gridOcr(cv,lang,'画像',my,fl);
         if(my!==runId) return;
-        pages.push({no:1,items:items,ocr:true});
-        ocrPages=1; totalItems=items.length;
+        if(gp){ pages.push({no:1,items:[],ocr:true,gp:gp}); gridPages=1; totalItems=gp.cells.length; }
+        else {
+          const items=await ocrCanvas(cv,cv.width/595,lang,'画像',my);
+          if(my!==runId) return;
+          pages.push({no:1,items:items,ocr:true}); totalItems=items.length;
+        }
+        ocrPages=1;
       } else {
         const buf=await file.arrayBuffer();
         const task=pdfjsLib.getDocument({
@@ -306,17 +771,24 @@
             }
           }
           const chars=items.reduce((a,i)=>a+i.s.length,0);
-          let usedOcr=false;
+          let usedOcr=false, gp=null;
           if(om==='all' || (om==='auto' && chars<15)){
-            setStatus(n+' / '+pdf.numPages+' ページ: OCRの準備中...');
+            const label=n+' / '+pdf.numPages+' ページ';
+            setStatus(label+': 画像を準備中...');
+            await tick();
             const r=await renderCanvas(page);
-            const o=await ocrCanvas(r.cv,r.scale,lang,n+' / '+pdf.numPages+' ページ',my);
+            if(layout==='grid') gp=await gridOcr(r.cv,lang,label,my,fl);
             if(my!==runId) return;
-            if(om==='all' || o.length>items.length){ items=o; usedOcr=true; ocrPages++; }
+            if(gp){ usedOcr=true; ocrPages++; gridPages++; items=[]; }
+            else {
+              const o=await ocrCanvas(r.cv,r.scale,lang,label,my);
+              if(my!==runId) return;
+              if(om==='all' || o.length>items.length){ items=o; usedOcr=true; ocrPages++; }
+            }
             r.cv.width=r.cv.height=0;
           }
-          totalItems+=items.length;
-          pages.push({no:n,items:items,ocr:usedOcr});
+          totalItems+=gp?gp.cells.length:items.length;
+          pages.push({no:n,items:items,ocr:usedOcr,gp:gp});
           prog.value=n;
         }
       }
@@ -327,7 +799,7 @@
           : '文字を認識できませんでした。画像が不鮮明な可能性があります。','warn');
         return;
       }
-      if(ocrPages>0) note=' OCRで読み取ったのは '+ocrPages+' ページです。認識の誤りがないか確認してください。';
+      if(ocrPages>0) note=' OCRで読み取ったのは '+ocrPages+' ページ(うち罫線ベース '+gridPages+' ページ)です。認識の誤りがないか確認してください。';
       current=0;
       rebuild();
     }catch(err){
@@ -339,7 +811,7 @@
     }
   }
 
-  /* ---------- 行・列の自動判別 ---------- */
+  /* ---------- 行・列の自動判別(文字位置ベース) ---------- */
   function opts(){
     return {
       mode:ctl.mode.value,
@@ -351,11 +823,10 @@
     };
   }
 
-  function buildGrid(items,o){
+  /* 文字を行にまとめ、行ごとに間隔でセルに分ける */
+  function buildRows(items,o){
     if(!items.length) return [];
     const its=items.slice().sort((a,b)=>b.y-a.y||a.x-b.x);
-
-    // 1) y座標が近い文字を同じ行にまとめる
     const rows=[];
     for(const it of its){
       const last=rows[rows.length-1];
@@ -363,8 +834,6 @@
         last.items.push(it); last.h=Math.max(last.h,it.h);
       } else rows.push({y:it.y,h:it.h,items:[it]});
     }
-
-    // 2) 行ごとに、間隔の広い箇所でセルに分割
     for(const r of rows){
       r.items.sort((a,b)=>a.x-b.x);
       const cells=[]; let cur=null;
@@ -382,13 +851,18 @@
       if(cur) cells.push(cur);
       r.cells=cells;
     }
+    return rows;
+  }
 
-    // 3) 1行=1セルモード
+  function buildGrid(items,o){
+    const rows=buildRows(items,o);
+    if(!rows.length) return [];
+
     if(o.mode==='line'){
       return rows.map(r=>[r.cells.map(c=>c.s).join(' ')]);
     }
 
-    // 4) 左端の位置を集めて列を決める
+    // 左端の位置を集めて列を決める
     const xs=[];
     rows.forEach(r=>r.cells.forEach(c=>xs.push(c.x0)));
     xs.sort((a,b)=>a-b);
@@ -407,7 +881,7 @@
       return best;
     };
 
-    // 5) セルを列に配置(同じ列に重なったら右隣へ)
+    // セルを列に配置(同じ列に重なったら右隣へ)
     const grid=[];
     for(const r of rows){
       const line=[]; let minCol=0;
@@ -419,6 +893,26 @@
       grid.push(line);
     }
     return grid;
+  }
+
+  /* 罫線ベースのページ: 表のマス目 + 表の外側の文字(表の列に合わせて前後の行に入れる) */
+  function composeGrid(gp,o){
+    const lines=gp.cells.map((line,i)=>({y:gp.rowY[i],line:line.slice()}));
+    if(gp.out && gp.out.length){
+      const rows=buildRows(gp.out,{mode:'auto',gap:o.gap,yTol:o.yTol});
+      const colOf=x=>{ let j=0; for(let k=0;k<gp.colX.length;k++) if(gp.colX[k]<=x+6) j=k; return j; };
+      for(const r of rows){
+        const line=[];
+        for(const c of r.cells){
+          let j=colOf(c.x0);
+          while(line[j]!==undefined) j++;
+          line[j]=c.s;
+        }
+        lines.push({y:-r.y,line:line});
+      }
+    }
+    lines.sort((a,b)=>a.y-b.y);
+    return lines.map(l=>l.line);
   }
 
   const numRe=/^-?\d{1,3}(,\d{3})+(\.\d+)?$|^-?\d+(\.\d+)?$/;
@@ -440,8 +934,8 @@
     if(!pages.length) return;
     const o=opts();
     results=pages.map(p=>{
-      const g=buildGrid(p.items,o);
-      return {no:p.no,ocr:!!p.ocr,grid:g.map(row=>{ const out=[]; for(let i=0;i<row.length;i++) out.push(convert(row[i],o)); return out; })};
+      const g=p.gp ? composeGrid(p.gp,o) : buildGrid(p.items,o);
+      return {no:p.no,ocr:!!p.ocr,grid:g.map(row=>{ const out=[]; for(let i=0;i<row.length;i++) out.push(convert(row[i],o)); return out; }),prev:p.gp?p.gp.prev:null};
     });
     renderTabs(); renderPreview();
     const rowsTotal=results.reduce((a,r)=>a+r.grid.length,0);
@@ -465,6 +959,8 @@
   function renderPreview(){
     tbl.innerHTML='';
     const r=results[current];
+    gridHolder.innerHTML='';
+    if(r && r.prev){ gridView.hidden=false; gridHolder.appendChild(r.prev); } else { gridView.hidden=true; }
     if(!r || !r.grid.length){
       const tr=document.createElement('tr'), td=document.createElement('td');
       td.className='empty'; td.textContent='このページに文字がありません。';
@@ -502,7 +998,9 @@
     return w;
   }
   function sheetFrom(aoa){
-    const ws=XLSX.utils.aoa_to_sheet(aoa);
+    // 空欄は「空の文字列」ではなく本当の空セルにする
+    const clean=aoa.map(r=>{ const o=[]; for(let i=0;i<r.length;i++) o.push((r[i]===undefined||r[i]==='')?null:r[i]); return o; });
+    const ws=XLSX.utils.aoa_to_sheet(clean);
     const cols=Math.max(0,...aoa.map(r=>r.length));
     const widths=[];
     for(let c=0;c<cols;c++){
@@ -520,7 +1018,7 @@
     const wb=XLSX.utils.book_new();
     if(o.sheetMode==='single'){
       const aoa=[];
-      results.forEach(r=>r.grid.forEach(row=>aoa.push([r.no].concat(row))));
+      results.forEach(r=>r.grid.forEach(row=>{ const line=[r.no]; for(let i=0;i<row.length;i++) line.push(row[i]); aoa.push(line); }));
       XLSX.utils.book_append_sheet(wb,sheetFrom(aoa),'全ページ');
     } else {
       results.forEach(r=>{
