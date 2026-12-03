@@ -76,20 +76,38 @@
 <body>
 <div class="wrap">
   <h1>PDF → Excel 変換</h1>
-  <p class="lead">PDF内の文字を位置から読み取り、行と列を自動で判別して .xlsx に変換します。ファイルはブラウザ内だけで処理され、外部に送信されません。</p>
+  <p class="lead">PDF内の文字を位置から読み取り、行と列を自動で判別して .xlsx に変換します。スキャンPDFや画像(JPG/PNG)もOCRで読み取れます。ファイルはブラウザ内だけで処理され、外部に送信されません(OCRの言語データのみ、初回にCDNから取得します)。</p>
 
   <div class="panel">
-    <div id="drop" class="drop" tabindex="0" role="button" aria-label="PDFファイルを選択">
-      <strong>PDFをここにドロップ、またはクリックして選択</strong>
-      <span>テキストを含むPDFに対応(スキャン画像のみのPDFは文字を取得できません)</span>
+    <div id="drop" class="drop" tabindex="0" role="button" aria-label="PDFまたは画像ファイルを選択">
+      <strong>PDF・画像をここにドロップ、またはクリックして選択</strong>
+      <span>文字入りPDFはそのまま、スキャンPDFや画像はOCRで読み取ります</span>
     </div>
-    <input id="file" type="file" accept="application/pdf,.pdf" hidden>
+    <input id="file" type="file" accept="application/pdf,.pdf,image/*" hidden>
     <div id="fileInfo" class="file"></div>
     <progress id="prog" value="0" max="1" hidden></progress>
   </div>
 
   <div class="panel">
     <div class="opts">
+      <div class="opt">
+        <label class="t" for="ocrMode">OCR(画像から文字を読み取り)</label>
+        <select id="ocrMode">
+          <option value="auto" selected>自動(文字がないページだけOCR)</option>
+          <option value="all">すべてのページをOCR</option>
+          <option value="off">OCRしない</option>
+        </select>
+        <small>スキャンPDFや写真のPDFは自動でOCRします。変更すると読み込み直します。</small>
+      </div>
+      <div class="opt">
+        <label class="t" for="ocrLang">OCRの言語</label>
+        <select id="ocrLang">
+          <option value="jpn+eng" selected>日本語 + 英語</option>
+          <option value="eng">英語のみ</option>
+          <option value="jpn">日本語のみ</option>
+        </select>
+        <small>初回は言語データ(十数MB)の読み込みに時間がかかります。</small>
+      </div>
       <div class="opt">
         <label class="t" for="mode">セル分割モード</label>
         <select id="mode">
@@ -129,6 +147,7 @@
   <div class="panel">
     <div class="actions">
       <button id="dl" disabled>Excelをダウンロード</button>
+      <button id="cancel" class="ghost" hidden>中止</button>
       <span id="status" class="status" role="status">PDFを選択してください。</span>
     </div>
   </div>
@@ -144,12 +163,14 @@
       <li>列が細かく分かれすぎる場合は「列を分ける間隔」を大きく、くっつく場合は小さくしてください。</li>
       <li>設定を変えるとプレビューはすぐに更新されます(PDFの再読み込みは不要です)。</li>
       <li>プレビューは各ページ先頭200行まで表示します。ダウンロードするExcelには全行が入ります。</li>
+      <li>OCRは精度が100%ではありません。薄い文字や小さい文字は誤認識しやすいので、出力後に確認してください。</li>
     </ul>
   </footer>
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script>
 (function(){
   'use strict';
@@ -178,52 +199,143 @@
   drop.addEventListener('drop',e=>{ const f=e.dataTransfer.files[0]; if(f) load(f); });
   fileIn.addEventListener('change',()=>{ if(fileIn.files[0]) load(fileIn.files[0]); });
 
+  /* ---------- OCR ---------- */
+  const ocr={mode:$('ocrMode'),lang:$('ocrLang')};
+  const cancelBtn=$('cancel');
+  let lastFile=null, runId=0, ocrWorker=null, ocrWorkerLang='', ocrProgCb=null, note='';
+
+  const isPdf=f=>/\.pdf$/i.test(f.name)||f.type==='application/pdf';
+  const isImage=f=>/^image\//.test(f.type)||/\.(png|jpe?g|bmp|webp|gif|tiff?)$/i.test(f.name);
+
+  async function getWorker(lang){
+    if(!window.Tesseract) throw new Error('OCRライブラリを読み込めませんでした。ネットワーク接続を確認してください。');
+    if(ocrWorker && ocrWorkerLang===lang) return ocrWorker;
+    if(ocrWorker){ try{ await ocrWorker.terminate(); }catch(e){} ocrWorker=null; }
+    ocrWorker=await Tesseract.createWorker(lang,1,{logger:m=>{ if(ocrProgCb) ocrProgCb(m); }});
+    ocrWorkerLang=lang;
+    return ocrWorker;
+  }
+
+  async function ocrCanvas(canvas,scale,lang,label,id){
+    ocrProgCb=m=>{
+      if(id!==runId) return;
+      if(/recogniz/.test(m.status||'')) setStatus(label+': 文字を認識中... '+Math.round((m.progress||0)*100)+'%');
+      else setStatus(label+': OCRの準備中(初回は言語データの読み込みに時間がかかります)');
+    };
+    const w=await getWorker(lang);
+    const res=await w.recognize(canvas);
+    const items=[];
+    for(const wd of (res.data.words||[])){
+      const s=(wd.text||'').trim();
+      if(!s || wd.confidence<30) continue;
+      const b=wd.bbox;
+      items.push({s:s,x:b.x0/scale,y:-b.y1/scale,w:(b.x1-b.x0)/scale,h:Math.max(1,(b.y1-b.y0)/scale)});
+    }
+    return items;
+  }
+
+  async function renderCanvas(page){
+    const base=page.getViewport({scale:1});
+    const scale=Math.min(2.5,4500/Math.max(base.width,base.height));
+    const vp=page.getViewport({scale:scale});
+    const cv=document.createElement('canvas');
+    cv.width=Math.ceil(vp.width); cv.height=Math.ceil(vp.height);
+    await page.render({canvasContext:cv.getContext('2d'),viewport:vp}).promise;
+    return {cv:cv,scale:scale};
+  }
+
+  cancelBtn.addEventListener('click',()=>{
+    runId++;
+    if(ocrWorker){ try{ ocrWorker.terminate(); }catch(e){} ocrWorker=null; ocrWorkerLang=''; }
+    cancelBtn.hidden=true; prog.hidden=true;
+    setStatus('中止しました。');
+  });
+
+  [ocr.mode,ocr.lang].forEach(el=>el.addEventListener('change',()=>{ if(lastFile) load(lastFile); }));
+
+  /* ---------- 読み込み ---------- */
   async function load(file){
-    if(!/\.pdf$/i.test(file.name) && file.type!=='application/pdf'){ setStatus('PDFファイルを選んでください。','err'); return; }
-    pdfName=file.name.replace(/\.pdf$/i,'');
+    if(!isPdf(file) && !isImage(file)){ setStatus('PDFまたは画像ファイルを選んでください。','err'); return; }
+    lastFile=file;
+    const my=++runId;
+    const om=ocr.mode.value, lang=ocr.lang.value;
+    pdfName=file.name.replace(/\.[^.]+$/,'');
     fileInfo.textContent=file.name+'('+(file.size/1024/1024).toFixed(2)+' MB)';
-    dl.disabled=true; previewPanel.hidden=true; pages=[]; results=[];
+    dl.disabled=true; previewPanel.hidden=true; pages=[]; results=[]; note='';
     setStatus('読み込み中...');
-    prog.hidden=false; prog.value=0;
+    prog.hidden=false; prog.max=1; prog.value=0; cancelBtn.hidden=false;
     try{
-      const buf=await file.arrayBuffer();
-      const task=pdfjsLib.getDocument({
-        data:buf,
-        cMapUrl:'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/',
-        cMapPacked:true
-      });
-      task.onPassword=(update,reason)=>{
-        const p=prompt(reason===2?'パスワードが違います。もう一度入力してください。':'このPDFはパスワードで保護されています。パスワードを入力してください。');
-        if(p===null){ task.destroy(); } else { update(p); }
-      };
-      const pdf=await task.promise;
-      prog.max=pdf.numPages;
-      let totalItems=0;
-      for(let n=1;n<=pdf.numPages;n++){
-        const page=await pdf.getPage(n);
-        const tc=await page.getTextContent();
-        const items=[];
-        for(const it of tc.items){
-          if(!it.str || !it.str.trim()) continue;
-          const h=Math.abs(it.height)||Math.abs(it.transform[3])||10;
-          items.push({s:it.str,x:it.transform[4],y:it.transform[5],w:it.width,h:h});
+      let ocrPages=0, totalItems=0;
+      if(!isPdf(file)){
+        // 画像ファイル(1ページ扱い)
+        if(om==='off'){ setStatus('画像ファイルにはOCRが必要です。OCR設定を「自動」か「すべてのページ」にしてください。','warn'); return; }
+        const bmp=await createImageBitmap(file);
+        const cv=document.createElement('canvas');
+        cv.width=bmp.width; cv.height=bmp.height;
+        const ctx=cv.getContext('2d');
+        ctx.fillStyle='#fff'; ctx.fillRect(0,0,cv.width,cv.height);
+        ctx.drawImage(bmp,0,0);
+        const items=await ocrCanvas(cv,cv.width/595,lang,'画像',my);
+        if(my!==runId) return;
+        pages.push({no:1,items:items,ocr:true});
+        ocrPages=1; totalItems=items.length;
+      } else {
+        const buf=await file.arrayBuffer();
+        const task=pdfjsLib.getDocument({
+          data:buf,
+          cMapUrl:'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/',
+          cMapPacked:true
+        });
+        task.onPassword=(update,reason)=>{
+          const p=prompt(reason===2?'パスワードが違います。もう一度入力してください。':'このPDFはパスワードで保護されています。パスワードを入力してください。');
+          if(p===null){ task.destroy(); } else { update(p); }
+        };
+        const pdf=await task.promise;
+        prog.max=pdf.numPages;
+        for(let n=1;n<=pdf.numPages;n++){
+          if(my!==runId) return;
+          const page=await pdf.getPage(n);
+          let items=[];
+          if(om!=='all'){
+            setStatus('文字を読み取り中... '+n+' / '+pdf.numPages+' ページ');
+            const tc=await page.getTextContent();
+            for(const it of tc.items){
+              if(!it.str || !it.str.trim()) continue;
+              const h=Math.abs(it.height)||Math.abs(it.transform[3])||10;
+              items.push({s:it.str,x:it.transform[4],y:it.transform[5],w:it.width,h:h});
+            }
+          }
+          const chars=items.reduce((a,i)=>a+i.s.length,0);
+          let usedOcr=false;
+          if(om==='all' || (om==='auto' && chars<15)){
+            setStatus(n+' / '+pdf.numPages+' ページ: OCRの準備中...');
+            const r=await renderCanvas(page);
+            const o=await ocrCanvas(r.cv,r.scale,lang,n+' / '+pdf.numPages+' ページ',my);
+            if(my!==runId) return;
+            if(om==='all' || o.length>items.length){ items=o; usedOcr=true; ocrPages++; }
+            r.cv.width=r.cv.height=0;
+          }
+          totalItems+=items.length;
+          pages.push({no:n,items:items,ocr:usedOcr});
+          prog.value=n;
         }
-        totalItems+=items.length;
-        pages.push({no:n,items});
-        prog.value=n;
-        setStatus('文字を読み取り中... '+n+' / '+pdf.numPages+' ページ');
       }
-      prog.hidden=true;
+      if(my!==runId) return;
       if(totalItems===0){
-        setStatus('文字を取得できませんでした。スキャン画像のPDFの可能性があります(OCRには未対応です)。','warn');
+        setStatus(om==='off'
+          ? '文字を取得できませんでした。スキャン画像のPDFの可能性があります。OCR設定を「自動」にして再度お試しください。'
+          : '文字を認識できませんでした。画像が不鮮明な可能性があります。','warn');
         return;
       }
+      if(ocrPages>0) note=' OCRで読み取ったのは '+ocrPages+' ページです。認識の誤りがないか確認してください。';
       current=0;
       rebuild();
     }catch(err){
-      prog.hidden=true;
+      if(my!==runId) return;
       console.error(err);
       setStatus('読み込みに失敗しました: '+(err && err.message ? err.message : err),'err');
+    }finally{
+      if(my===runId){ prog.hidden=true; cancelBtn.hidden=true; }
     }
   }
 
@@ -329,11 +441,11 @@
     const o=opts();
     results=pages.map(p=>{
       const g=buildGrid(p.items,o);
-      return {no:p.no,grid:g.map(row=>{ const out=[]; for(let i=0;i<row.length;i++) out.push(convert(row[i],o)); return out; })};
+      return {no:p.no,ocr:!!p.ocr,grid:g.map(row=>{ const out=[]; for(let i=0;i<row.length;i++) out.push(convert(row[i],o)); return out; })};
     });
     renderTabs(); renderPreview();
     const rowsTotal=results.reduce((a,r)=>a+r.grid.length,0);
-    setStatus(pages.length+' ページ / '+rowsTotal+' 行を変換しました。');
+    setStatus(pages.length+' ページ / '+rowsTotal+' 行を変換しました。'+note);
     dl.disabled=false;
     previewPanel.hidden=false;
   }
@@ -343,7 +455,7 @@
     tabs.innerHTML='';
     results.forEach((r,i)=>{
       const b=document.createElement('button');
-      b.type='button'; b.textContent=r.no+'ページ';
+      b.type='button'; b.textContent=r.no+'ページ'+(r.ocr?'(OCR)':'');
       b.setAttribute('aria-pressed',String(i===current));
       b.addEventListener('click',()=>{ current=i; renderTabs(); renderPreview(); });
       tabs.appendChild(b);
