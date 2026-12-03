@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF → Excel 変換</title>
+<style>
+  :root{
+    --bg:#eef2ee; --surface:#ffffff; --ink:#1c2420; --sub:#5d6b63; --line:#cfd9d1;
+    --accent:#1d6f42; --accent-ink:#ffffff; --accent-soft:#dcebe1; --warn:#9a5b00; --err:#b3261e;
+    --grid:#e3eae5;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#121714; --surface:#1a211d; --ink:#e6ede8; --sub:#98a79d; --line:#2f3b34;
+      --accent:#49b57a; --accent-ink:#08150d; --accent-soft:#1f3328; --warn:#e0a54a; --err:#f2877f;
+      --grid:#242e28;
+    }
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{
+    background:var(--bg); color:var(--ink);
+    font-family:"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP","Yu Gothic UI","Meiryo",system-ui,sans-serif;
+    line-height:1.65; font-size:15px;
+    padding:max(20px,env(safe-area-inset-top)) 16px max(32px,env(safe-area-inset-bottom));
+  }
+  .wrap{max-width:1040px;margin:0 auto}
+  h1{font-size:1.6rem;margin:8px 0 4px;letter-spacing:.02em}
+  .lead{color:var(--sub);margin:0 0 20px}
+  .panel{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:18px;margin-bottom:16px}
+  .drop{
+    border:2px dashed var(--accent); border-radius:10px; background:var(--accent-soft);
+    padding:34px 16px; text-align:center; cursor:pointer;
+    transition:background .15s, transform .15s;
+  }
+  .drop.over{background:var(--surface); transform:scale(1.01)}
+  .drop:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+  .drop strong{display:block;font-size:1.1rem;margin-bottom:4px}
+  .drop span{color:var(--sub);font-size:.9rem}
+  .file{margin-top:12px;font-size:.92rem;color:var(--sub);word-break:break-all}
+  .opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px 24px}
+  .opt label.t{display:block;font-weight:600;margin-bottom:4px;font-size:.92rem}
+  .opt small{display:block;color:var(--sub);font-size:.8rem;line-height:1.45;margin-top:2px}
+  .opt select{width:100%;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink);font:inherit}
+  .range{display:flex;align-items:center;gap:10px}
+  .range input[type=range]{flex:1;accent-color:var(--accent)}
+  .range output{min-width:3.2em;text-align:right;font-variant-numeric:tabular-nums}
+  .check{display:flex;align-items:flex-start;gap:8px}
+  .check input{margin-top:5px;accent-color:var(--accent)}
+  .actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+  button{
+    font:inherit;font-weight:600;border-radius:8px;padding:11px 20px;cursor:pointer;border:1px solid var(--accent);
+    background:var(--accent);color:var(--accent-ink);
+  }
+  button.ghost{background:transparent;color:var(--accent)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .status{font-size:.92rem;color:var(--sub)}
+  .status.err{color:var(--err)} .status.warn{color:var(--warn)}
+  progress{width:100%;height:8px;accent-color:var(--accent);margin-top:10px}
+  .tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+  .tabs button{padding:5px 12px;font-weight:500;font-size:.85rem;background:transparent;color:var(--ink);border-color:var(--line)}
+  .tabs button[aria-pressed=true]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+  .scroll{overflow:auto;max-height:480px;border:1px solid var(--line);border-radius:6px}
+  table{border-collapse:collapse;font-size:.85rem;width:max-content;min-width:100%}
+  th,td{border:1px solid var(--grid);padding:3px 8px;white-space:pre;text-align:left;vertical-align:top}
+  th{position:sticky;top:0;background:var(--accent-soft);color:var(--sub);font-weight:500;z-index:1}
+  td.rn{background:var(--accent-soft);color:var(--sub);text-align:right;position:sticky;left:0}
+  td.num{text-align:right;font-variant-numeric:tabular-nums}
+  .empty{color:var(--sub);padding:20px;text-align:center}
+  footer{color:var(--sub);font-size:.8rem;margin-top:8px}
+  footer ul{margin:6px 0 0;padding-left:1.2em}
+  @media (prefers-reduced-motion: reduce){.drop{transition:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>PDF → Excel 変換</h1>
+  <p class="lead">PDF内の文字を位置から読み取り、行と列を自動で判別して .xlsx に変換します。ファイルはブラウザ内だけで処理され、外部に送信されません。</p>
+
+  <div class="panel">
+    <div id="drop" class="drop" tabindex="0" role="button" aria-label="PDFファイルを選択">
+      <strong>PDFをここにドロップ、またはクリックして選択</strong>
+      <span>テキストを含むPDFに対応(スキャン画像のみのPDFは文字を取得できません)</span>
+    </div>
+    <input id="file" type="file" accept="application/pdf,.pdf" hidden>
+    <div id="fileInfo" class="file"></div>
+    <progress id="prog" value="0" max="1" hidden></progress>
+  </div>
+
+  <div class="panel">
+    <div class="opts">
+      <div class="opt">
+        <label class="t" for="mode">セル分割モード</label>
+        <select id="mode">
+          <option value="auto" selected>自動判別(表の列を検出)</option>
+          <option value="line">1行=1セル(列に分けない)</option>
+        </select>
+        <small>自動判別は、文字同士の間隔と位置をもとに列を分けます。</small>
+      </div>
+      <div class="opt">
+        <label class="t" for="gap">列を分ける間隔</label>
+        <div class="range"><input id="gap" type="range" min="0.3" max="4" step="0.1" value="1.2"><output id="gapV">1.2</output></div>
+        <small>小さいほど細かく分割、大きいほど1セルにまとまります(文字の高さに対する倍率)。</small>
+      </div>
+      <div class="opt">
+        <label class="t" for="colTol">列位置のずれ許容</label>
+        <div class="range"><input id="colTol" type="range" min="2" max="30" step="1" value="8"><output id="colTolV">8</output></div>
+        <small>左端がこの範囲(pt)内にあるセルを同じ列にそろえます。</small>
+      </div>
+      <div class="opt">
+        <label class="t" for="yTol">行の高さ許容</label>
+        <div class="range"><input id="yTol" type="range" min="0.2" max="1.2" step="0.05" value="0.5"><output id="yTolV">0.5</output></div>
+        <small>上下のずれがこの範囲内の文字を同じ行として扱います。</small>
+      </div>
+      <div class="opt">
+        <label class="t" for="sheetMode">シートの分け方</label>
+        <select id="sheetMode">
+          <option value="page" selected>ページごとにシートを作る</option>
+          <option value="single">すべて1シートにまとめる(先頭列にページ番号)</option>
+        </select>
+      </div>
+      <div class="opt">
+        <label class="check"><input id="num" type="checkbox" checked><span><b>数字を数値セルにする</b><small>1,234 や -56.7 を数値に変換します。先頭が0の番号(例: 0123)は文字のままです。</small></span></label>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="actions">
+      <button id="dl" disabled>Excelをダウンロード</button>
+      <span id="status" class="status" role="status">PDFを選択してください。</span>
+    </div>
+  </div>
+
+  <div class="panel" id="previewPanel" hidden>
+    <div class="tabs" id="tabs" role="group" aria-label="プレビューするページ"></div>
+    <div class="scroll"><table id="tbl"></table></div>
+  </div>
+
+  <footer>
+    使い方のヒント
+    <ul>
+      <li>列が細かく分かれすぎる場合は「列を分ける間隔」を大きく、くっつく場合は小さくしてください。</li>
+      <li>設定を変えるとプレビューはすぐに更新されます(PDFの再読み込みは不要です)。</li>
+      <li>プレビューは各ページ先頭200行まで表示します。ダウンロードするExcelには全行が入ります。</li>
+    </ul>
+  </footer>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+(function(){
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const drop=$('drop'), fileIn=$('file'), fileInfo=$('fileInfo'), prog=$('prog');
+  const dl=$('dl'), statusEl=$('status'), previewPanel=$('previewPanel'), tabs=$('tabs'), tbl=$('tbl');
+  const ctl={mode:$('mode'),gap:$('gap'),colTol:$('colTol'),yTol:$('yTol'),sheetMode:$('sheetMode'),num:$('num')};
+
+  let pdfName='', pages=[];   // pages: [{no, items:[{s,x,y,w,h}]}]
+  let results=[];             // [{no, grid}]
+  let current=0;
+
+  if(!window.pdfjsLib || !window.XLSX){
+    setStatus('ライブラリの読み込みに失敗しました。ネットワーク接続を確認して再読み込みしてください。','err');
+  } else {
+    pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  }
+
+  function setStatus(t,cls){ statusEl.textContent=t; statusEl.className='status'+(cls?' '+cls:''); }
+
+  /* ---------- ファイル入力 ---------- */
+  drop.addEventListener('click',()=>fileIn.click());
+  drop.addEventListener('keydown',e=>{ if(e.key==='Enter'||e.key===' '){e.preventDefault();fileIn.click();} });
+  ['dragenter','dragover'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add('over');}));
+  ['dragleave','drop'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.remove('over');}));
+  drop.addEventListener('drop',e=>{ const f=e.dataTransfer.files[0]; if(f) load(f); });
+  fileIn.addEventListener('change',()=>{ if(fileIn.files[0]) load(fileIn.files[0]); });
+
+  async function load(file){
+    if(!/\.pdf$/i.test(file.name) && file.type!=='application/pdf'){ setStatus('PDFファイルを選んでください。','err'); return; }
+    pdfName=file.name.replace(/\.pdf$/i,'');
+    fileInfo.textContent=file.name+'('+(file.size/1024/1024).toFixed(2)+' MB)';
+    dl.disabled=true; previewPanel.hidden=true; pages=[]; results=[];
+    setStatus('読み込み中...');
+    prog.hidden=false; prog.value=0;
+    try{
+      const buf=await file.arrayBuffer();
+      const task=pdfjsLib.getDocument({
+        data:buf,
+        cMapUrl:'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/',
+        cMapPacked:true
+      });
+      task.onPassword=(update,reason)=>{
+        const p=prompt(reason===2?'パスワードが違います。もう一度入力してください。':'このPDFはパスワードで保護されています。パスワードを入力してください。');
+        if(p===null){ task.destroy(); } else { update(p); }
+      };
+      const pdf=await task.promise;
+      prog.max=pdf.numPages;
+      let totalItems=0;
+      for(let n=1;n<=pdf.numPages;n++){
+        const page=await pdf.getPage(n);
+        const tc=await page.getTextContent();
+        const items=[];
+        for(const it of tc.items){
+          if(!it.str || !it.str.trim()) continue;
+          const h=Math.abs(it.height)||Math.abs(it.transform[3])||10;
+          items.push({s:it.str,x:it.transform[4],y:it.transform[5],w:it.width,h:h});
+        }
+        totalItems+=items.length;
+        pages.push({no:n,items});
+        prog.value=n;
+        setStatus('文字を読み取り中... '+n+' / '+pdf.numPages+' ページ');
+      }
+      prog.hidden=true;
+      if(totalItems===0){
+        setStatus('文字を取得できませんでした。スキャン画像のPDFの可能性があります(OCRには未対応です)。','warn');
+        return;
+      }
+      current=0;
+      rebuild();
+    }catch(err){
+      prog.hidden=true;
+      console.error(err);
+      setStatus('読み込みに失敗しました: '+(err && err.message ? err.message : err),'err');
+    }
+  }
+
+  /* ---------- 行・列の自動判別 ---------- */
+  function opts(){
+    return {
+      mode:ctl.mode.value,
+      gap:parseFloat(ctl.gap.value),
+      colTol:parseFloat(ctl.colTol.value),
+      yTol:parseFloat(ctl.yTol.value),
+      sheetMode:ctl.sheetMode.value,
+      num:ctl.num.checked
+    };
+  }
+
+  function buildGrid(items,o){
+    if(!items.length) return [];
+    const its=items.slice().sort((a,b)=>b.y-a.y||a.x-b.x);
+
+    // 1) y座標が近い文字を同じ行にまとめる
+    const rows=[];
+    for(const it of its){
+      const last=rows[rows.length-1];
+      if(last && Math.abs(last.y-it.y)<=Math.max(2,Math.min(last.h,it.h)*o.yTol)){
+        last.items.push(it); last.h=Math.max(last.h,it.h);
+      } else rows.push({y:it.y,h:it.h,items:[it]});
+    }
+
+    // 2) 行ごとに、間隔の広い箇所でセルに分割
+    for(const r of rows){
+      r.items.sort((a,b)=>a.x-b.x);
+      const cells=[]; let cur=null;
+      for(const it of r.items){
+        if(!cur){ cur={s:it.s,x0:it.x,x1:it.x+it.w}; continue; }
+        const gap=it.x-cur.x1;
+        if(o.mode==='auto' && gap>it.h*o.gap){
+          cells.push(cur); cur={s:it.s,x0:it.x,x1:it.x+it.w};
+        } else {
+          const needSpace = gap>it.h*0.25 && !/\s$/.test(cur.s) && !/^\s/.test(it.s) && /[A-Za-z0-9]$/.test(cur.s) && /^[A-Za-z0-9]/.test(it.s);
+          cur.s+=(needSpace?' ':'')+it.s;
+          cur.x1=Math.max(cur.x1,it.x+it.w);
+        }
+      }
+      if(cur) cells.push(cur);
+      r.cells=cells;
+    }
+
+    // 3) 1行=1セルモード
+    if(o.mode==='line'){
+      return rows.map(r=>[r.cells.map(c=>c.s).join(' ')]);
+    }
+
+    // 4) 左端の位置を集めて列を決める
+    const xs=[];
+    rows.forEach(r=>r.cells.forEach(c=>xs.push(c.x0)));
+    xs.sort((a,b)=>a-b);
+    const anchors=[]; let grp=[];
+    for(const x of xs){
+      if(grp.length && x-grp[grp.length-1]>o.colTol){
+        anchors.push(grp.reduce((a,b)=>a+b,0)/grp.length); grp=[];
+      }
+      grp.push(x);
+    }
+    if(grp.length) anchors.push(grp.reduce((a,b)=>a+b,0)/grp.length);
+
+    const nearest=x=>{
+      let best=0,bd=Infinity;
+      for(let i=0;i<anchors.length;i++){ const d=Math.abs(anchors[i]-x); if(d<bd){bd=d;best=i;} }
+      return best;
+    };
+
+    // 5) セルを列に配置(同じ列に重なったら右隣へ)
+    const grid=[];
+    for(const r of rows){
+      const line=[]; let minCol=0;
+      for(const c of r.cells){
+        let col=Math.max(nearest(c.x0),minCol);
+        while(line[col]!==undefined) col++;
+        line[col]=c.s; minCol=col+1;
+      }
+      grid.push(line);
+    }
+    return grid;
+  }
+
+  const numRe=/^-?\d{1,3}(,\d{3})+(\.\d+)?$|^-?\d+(\.\d+)?$/;
+  function convert(v,o){
+    if(v===undefined||v===null) return '';
+    if(!o.num) return v;
+    const t=String(v).trim();
+    if(numRe.test(t)){
+      const plain=t.replace(/,/g,'');
+      if(/^-?0\d/.test(plain)) return v;        // 0123 のような番号は文字のまま
+      if(plain.replace(/[-.]/g,'').length>15) return v;
+      const n=Number(plain);
+      if(isFinite(n)) return n;
+    }
+    return v;
+  }
+
+  function rebuild(){
+    if(!pages.length) return;
+    const o=opts();
+    results=pages.map(p=>{
+      const g=buildGrid(p.items,o);
+      return {no:p.no,grid:g.map(row=>{ const out=[]; for(let i=0;i<row.length;i++) out.push(convert(row[i],o)); return out; })};
+    });
+    renderTabs(); renderPreview();
+    const rowsTotal=results.reduce((a,r)=>a+r.grid.length,0);
+    setStatus(pages.length+' ページ / '+rowsTotal+' 行を変換しました。');
+    dl.disabled=false;
+    previewPanel.hidden=false;
+  }
+
+  /* ---------- プレビュー ---------- */
+  function renderTabs(){
+    tabs.innerHTML='';
+    results.forEach((r,i)=>{
+      const b=document.createElement('button');
+      b.type='button'; b.textContent=r.no+'ページ';
+      b.setAttribute('aria-pressed',String(i===current));
+      b.addEventListener('click',()=>{ current=i; renderTabs(); renderPreview(); });
+      tabs.appendChild(b);
+    });
+  }
+
+  function renderPreview(){
+    tbl.innerHTML='';
+    const r=results[current];
+    if(!r || !r.grid.length){
+      const tr=document.createElement('tr'), td=document.createElement('td');
+      td.className='empty'; td.textContent='このページに文字がありません。';
+      tr.appendChild(td); tbl.appendChild(tr); return;
+    }
+    const LIMIT=200;
+    const rows=r.grid.slice(0,LIMIT);
+    const cols=Math.max(1,...rows.map(x=>x.length));
+    const thead=document.createElement('thead'), hr=document.createElement('tr');
+    const corner=document.createElement('th'); hr.appendChild(corner);
+    for(let c=0;c<cols;c++){ const th=document.createElement('th'); th.textContent=colName(c); hr.appendChild(th); }
+    thead.appendChild(hr); tbl.appendChild(thead);
+    const tb=document.createElement('tbody');
+    rows.forEach((row,i)=>{
+      const tr=document.createElement('tr');
+      const rn=document.createElement('td'); rn.className='rn'; rn.textContent=i+1; tr.appendChild(rn);
+      for(let c=0;c<cols;c++){
+        const td=document.createElement('td');
+        const v=row[c];
+        if(typeof v==='number') td.className='num';
+        td.textContent=(v===undefined||v==='')?'':v;
+        tr.appendChild(td);
+      }
+      tb.appendChild(tr);
+    });
+    tbl.appendChild(tb);
+  }
+
+  function colName(n){ let s=''; n++; while(n>0){ const m=(n-1)%26; s=String.fromCharCode(65+m)+s; n=Math.floor((n-1)/26); } return s; }
+
+  /* ---------- Excel出力 ---------- */
+  function strWidth(v){
+    const s=String(v); let w=0;
+    for(const ch of s) w+= ch.charCodeAt(0)>255 ? 2 : 1;
+    return w;
+  }
+  function sheetFrom(aoa){
+    const ws=XLSX.utils.aoa_to_sheet(aoa);
+    const cols=Math.max(0,...aoa.map(r=>r.length));
+    const widths=[];
+    for(let c=0;c<cols;c++){
+      let m=4;
+      for(const r of aoa){ if(r[c]!==undefined && r[c]!=='') m=Math.max(m,strWidth(r[c])); }
+      widths.push({wch:Math.min(m+2,60)});
+    }
+    ws['!cols']=widths;
+    return ws;
+  }
+
+  dl.addEventListener('click',()=>{
+    if(!results.length) return;
+    const o=opts();
+    const wb=XLSX.utils.book_new();
+    if(o.sheetMode==='single'){
+      const aoa=[];
+      results.forEach(r=>r.grid.forEach(row=>aoa.push([r.no].concat(row))));
+      XLSX.utils.book_append_sheet(wb,sheetFrom(aoa),'全ページ');
+    } else {
+      results.forEach(r=>{
+        XLSX.utils.book_append_sheet(wb,sheetFrom(r.grid.length?r.grid:[['']]),'Page'+r.no);
+      });
+    }
+    XLSX.writeFile(wb,(pdfName||'converted')+'.xlsx');
+    setStatus('ダウンロードしました。');
+  });
+
+  /* ---------- 設定変更で即時更新 ---------- */
+  const outs={gap:$('gapV'),colTol:$('colTolV'),yTol:$('yTolV')};
+  Object.keys(outs).forEach(k=>{
+    ctl[k].addEventListener('input',()=>{ outs[k].textContent=ctl[k].value; });
+  });
+  let timer=null;
+  Object.values(ctl).forEach(el=>{
+    el.addEventListener('input',()=>{ clearTimeout(timer); timer=setTimeout(rebuild,120); });
+    el.addEventListener('change',()=>{ clearTimeout(timer); timer=setTimeout(rebuild,0); });
+  });
+})();
+</script>
+</body>
+</html>
