@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PDF → Excel 変換VER 1.3</title>
+<title>PDF → Excel 変換 Ver2.5</title>
 <style>
   :root{
     --bg:#eef2ee; --surface:#ffffff; --ink:#1c2420; --sub:#5d6b63; --line:#cfd9d1;
@@ -80,7 +80,7 @@
 <body>
 <div class="wrap">
   <h1>PDF → Excel 変換</h1>
-  <p class="lead">PDF内の文字やスキャン画像から、横罫線と列位置を自動判別して行・列がズレずに .xlsx へ変換します。手書き「〇」の「1」誤認抑制と「7」の消去防止を強化したハイブリッド判定に対応しています。</p>
+  <p class="lead">PDF内の文字やスキャン画像から、横罫線と列位置を自動判別して行・列がズレずに .xlsx へ変換します。ボール・バラ欄の消去落ち防止と、7桁商品コードの再読込・上下行参照補正に対応しています。</p>
 
   <div class="panel">
     <div id="drop" class="drop" tabindex="0" role="button" aria-label="PDFまたは画像ファイルを選択">
@@ -107,7 +107,10 @@
         <label class="check"><input id="targetOnly" type="checkbox" checked><span><b>指定5項目のみ抽出(棚卸リスト用)</b><small>「ロケーション」「商品コード」「ロケーション在庫数(ケース・ボール・バラ)」の5列だけを抽出します。</small></span></label>
       </div>
       <div class="opt">
-        <label class="check"><input id="removeHandwriting" type="checkbox" checked><span><b>手書き丸印除去＋「7」保護＆「〇→1」誤認抑制</b><small>丸印由来の余分な「1」を抑えつつ、「7」が消えた場合は元画像から復元するハイブリッド判定を行います。</small></span></label>
+        <label class="check"><input id="removeHandwriting" type="checkbox" checked><span><b>手書き丸印除去＋ボール・バラ消去落ち防止</b><small>ボール・バラ欄の数字保護を強め、「1」の誤認抑制と「7」の復元をハイブリッドで行います。</small></span></label>
+      </div>
+      <div class="opt">
+        <label class="check"><input id="fixCode7" type="checkbox" checked><span><b>商品コード(7桁)の桁数チェック再読込＆上下参照補正</b><small>7桁以外のコードは再OCRし、上下行の桁・先頭傾向も参考に7桁へ補正します。</small></span></label>
       </div>
       <div class="opt">
         <label class="t" for="calibPages">文字の作り(サイズ基準)の計測範囲</label>
@@ -194,8 +197,8 @@
   <footer>
     使い方のヒント
     <ul>
-      <li>「7」は斜め・横線の組み合わせで消えやすいため、印字数字サイズの成分は保護し、消去後に空白や欠損が疑われる場合は元画像版と突き合わせて「7」を含む数値を復元します。</li>
-      <li>手書き「〇」の弧が「1」として混入する現象を抑えるため、丸印検出セルでは余分な「1」の混入を抑制するハイブリッド判定を行います。</li>
+      <li>ボール・バラ欄は幅が狭く丸印と重なりやすいため、消去時に中心領域を広く守り、欠損時は元画像版と突き合わせて復元します。</li>
+      <li>商品コード（7桁）が6桁や8桁になった場合は自動で再OCRを行い、それでも7桁にならない場合は上下行の桁・先頭傾向を参照して7桁へ整えます。</li>
     </ul>
   </footer>
 </div>
@@ -484,55 +487,56 @@ const GridCore=(function(){
     };
   }
 
-  /* 手書き丸印除去(「7」と「1」の保護強化＋丸印検出フラグ返却) */
-  function stripHandwriting(patch, cw, ch, th, style=null){
+  /* 手書き丸印除去(ボール・バラ欄は「消え落ち」しないよう慎重モード対応) */
+  function stripHandwriting(patch, cw, ch, th, style=null, gentleMode=false){
     const out = patch.slice();
     const comps = findComponents(patch, cw, ch, th);
     if(!comps.length) return {patch: out, hadCircle: false};
 
     const refH = (style && style.medH) ? style.medH : (ch * 0.50);
-    const refW = (style && style.medW) ? style.medW : (cw * 0.16);
     const midY = ch * 0.5;
     const removeIds = new Set();
     let hadCircle = false;
 
+    const minCircleH = gentleMode ? Math.max(ch * 0.76, refH * 1.45) : Math.max(ch * 0.68, refH * 1.32);
+    const minCircleW = gentleMode ? cw * 0.76 : cw * 0.68;
+    const circleBorderThr = gentleMode ? 0.52 : 0.44;
+
     for(const c of comps){
       if(c.area <= 2){ removeIds.add(c.id); continue; }
 
-      // 「7」や「1」など印字数字の高さ帯にある成分は保護
-      const isDigitSize = (c.bh >= refH * 0.52 && c.bh <= refH * 1.25) && (c.bw <= cw * 0.48);
+      // 印字数字サイズ帯(「1」「7」など)は保護
+      const isDigitSize = (c.bh >= refH * 0.48 && c.bh <= refH * 1.30) && (c.bw <= cw * 0.52);
       if(isDigitSize) continue;
 
-      // 大きな丸印・囲み枠判定
-      const isCircleLoop = (c.bh >= Math.max(ch * 0.68, refH * 1.32) || c.bw >= cw * 0.68) &&
-                           c.borderRatio >= 0.44;
+      const isCircleLoop = (c.bh >= minCircleH || c.bw >= minCircleW) &&
+                           c.borderRatio >= circleBorderThr;
       if(isCircleLoop){
         hadCircle = true;
         removeIds.add(c.id);
         continue;
       }
 
-      // 水平方向の長い下線・ノイズ線(「7」の横棒より明らかに横長で細いものだけ)
-      const aspect = c.bw / Math.max(1, c.bh);
-      const isHorizScribble = (aspect >= 5.5 && c.bh <= Math.max(6, refH * 0.35));
-
-      // 上下に大きく外れた小さなゴミ
-      const yOffset = Math.abs(c.cy - midY);
-      const isOffCenterNoise = (yOffset > ch * 0.32) && (c.bh < refH * 0.55);
-
-      if(isHorizScribble || isOffCenterNoise){
-        removeIds.add(c.id);
+      if(!gentleMode){
+        const aspect = c.bw / Math.max(1, c.bh);
+        const isHorizScribble = (aspect >= 5.5 && c.bh <= Math.max(6, refH * 0.35));
+        const yOffset = Math.abs(c.cy - midY);
+        const isOffCenterNoise = (yOffset > ch * 0.32) && (c.bh < refH * 0.55);
+        if(isHorizScribble || isOffCenterNoise){
+          removeIds.add(c.id);
+        }
       }
     }
 
-    // 丸印と数字が繋がった大きな塊の外周削り
+    // 丸印と数字が1つの大きな塊になった場合の外周削り(gentleModeでは中央コアを広く保護)
     for(const c of comps){
       if(removeIds.has(c.id)) continue;
-      if(c.bw >= cw * 0.55 && c.bh >= Math.max(ch * 0.64, refH * 1.25)){
+      if(c.bw >= cw * 0.62 && c.bh >= minCircleH * 0.95){
         hadCircle = true;
-        const coreY0 = Math.max(0, Math.round(midY - refH * 0.65));
-        const coreY1 = Math.min(ch - 1, Math.round(midY + refH * 0.65));
-        const marginX = Math.max(3, Math.round(cw * 0.06));
+        const coreRatioY = gentleMode ? 0.80 : 0.65;
+        const coreY0 = Math.max(0, Math.round(midY - refH * coreRatioY));
+        const coreY1 = Math.min(ch - 1, Math.round(midY + refH * coreRatioY));
+        const marginX = gentleMode ? Math.max(2, Math.round(cw * 0.03)) : Math.max(3, Math.round(cw * 0.06));
         for(const p of c.pixels){
           const px = p % cw, py = (p / cw) | 0;
           if(py < coreY0 || py > coreY1 || px < marginX || px > cw - 1 - marginX){
@@ -569,7 +573,8 @@ const GridCore=(function(){
   const ctl={
     mode:$('mode'),gap:$('gap'),colTol:$('colTol'),yTol:$('yTol'),
     sheetMode:$('sheetMode'),num:$('num'),targetOnly:$('targetOnly'),
-    removeHandwriting:$('removeHandwriting'),calibPages:$('calibPages')
+    removeHandwriting:$('removeHandwriting'),calibPages:$('calibPages'),
+    fixCode7:$('fixCode7')
   };
 
   let pdfName='', pages=[];
@@ -702,7 +707,7 @@ const GridCore=(function(){
     return {patch,cw,ch};
   }
 
-  function buildCanvasFromWorkPatch(work,cw,ch){
+  function buildCanvasFromWorkPatch(work,cw,ch,scaleBoost=1.0,pad=18){
     const small=document.createElement('canvas'); small.width=cw; small.height=ch;
     const sctx=small.getContext('2d'); const im=sctx.createImageData(cw,ch); const d=im.data;
     for(let i=0;i<cw*ch;i++){
@@ -711,7 +716,7 @@ const GridCore=(function(){
     }
     sctx.putImageData(im,0,0);
 
-    const k=Math.max(1.2,Math.min(2.8,52/ch)), pad=18;
+    const k=Math.max(1.2,Math.min(3.2,(52/ch)*scaleBoost));
     const out=document.createElement('canvas');
     out.width=Math.round(cw*k)+pad*2; out.height=Math.round(ch*k)+pad*2;
     const octx=out.getContext('2d');
@@ -722,7 +727,7 @@ const GridCore=(function(){
     return out;
   }
 
-  function makeCell(gray,w,r,th,cleanHandwriting=false,style=null){
+  function makeCell(gray,w,r,th,cleanHandwriting=false,style=null,gentleMode=false,scaleBoost=1.0,pad=18){
     let x0=r.x0,x1=r.x1,y0=r.y0,y1=r.y1;
     const dk=(x,y)=>gray[y*w+x]<=th;
     for(let k=0;k<6 && y1-y0>8;k++){ let c=0; for(let x=x0;x<=x1;x++) if(dk(x,y0)) c++; if(c>0.4*(x1-x0+1)) y0++; else break; }
@@ -733,16 +738,16 @@ const GridCore=(function(){
     let hadCircle=false;
     let work=ex.patch;
     if(cleanHandwriting){
-      const res=GridCore.stripHandwriting(ex.patch,ex.cw,ex.ch,th,style);
+      const res=GridCore.stripHandwriting(ex.patch,ex.cw,ex.ch,th,style,gentleMode);
       work=res.patch;
       hadCircle=res.hadCircle;
     }
-    const cv=buildCanvasFromWorkPatch(work,ex.cw,ex.ch);
+    const cv=buildCanvasFromWorkPatch(work,ex.cw,ex.ch,scaleBoost,pad);
     return {cv, hadCircle, rawPatch:ex.patch, cw:ex.cw, ch:ex.ch};
   }
 
-  /* ハイブリッド判定: 丸印由来の余分な「1」抑制＆「7」の消去復元 */
-  function chooseBestDigit(cleanedVal, rawVal, hadCircle){
+  /* ハイブリッド判定: ボール・バラ欄の消去落ち防止＆「〇→1」抑制＆「7」復元 */
+  function chooseBestDigit(cleanedVal, rawVal, hadCircle, isBallOrBara=false){
     const c = (cleanedVal || '').trim();
     const r = (rawVal || '').trim();
 
@@ -750,24 +755,90 @@ const GridCore=(function(){
     if(!c) return r;
     if(!r) return c;
 
+    // ボール・バラ欄で消去版が1文字になったが、元画像に1〜3桁の数値がある場合は元画像を優先(消え落ち防止)
+    if(isBallOrBara && c.length === 1 && r.length >= 1 && r.length <= 3){
+      if(/7/.test(r) || (c === '1' && r !== '1')) return r;
+    }
+
     // 元画像に「7」が含まれ、消去版で「7」が消えた・短くなった場合は元画像を優先
     if(/7/.test(r) && !/7/.test(c)){
       return r;
     }
 
-    // 丸印があったセルで、消去版が「1」だけになった場合、元画像に1〜2桁の数字があれば再確認
-    if(hadCircle && c === '1' && r.length >= 2 && r.length <= 3){
-      // 例: 元画像が「10」で丸印の弧が「1」になったケースは消去版「1」より元画像の「10」に近いが、
-      // 「0」が丸印から誤認されたケースもあるため、元画像が「17」「7」等なら元画像を優先
-      if(/7/.test(r)) return r;
-    }
-
-    // 丸印があったセルで、消去版の桁数が元画像より増えている(丸印の一部が1として残った)場合は元画像側も考慮
     if(hadCircle && c.length > r.length && r.length >= 1){
       return r;
     }
 
     return c;
+  }
+
+  /* =====================================================================
+     ★商品コード(7桁)の上下参照補正ロジック
+     上下行の7桁コードから先頭プレフィックス(例: 0575 / 0619)や桁構成を推定し、
+     7桁からズレたコード(6桁・8桁・誤読)を自然な7桁へ整える。
+     ===================================================================== */
+  function refineSevenDigitCodes(codes){
+    const out = codes.slice();
+    const valid7 = codes.filter(v => /^\d{7}$/.test(v));
+    if(!valid7.length) return out;
+
+    // よく使われる先頭プレフィックス(上位4桁・上位3桁)を集計
+    const p4Count = new Map();
+    const p3Count = new Map();
+    for(const v of valid7){
+      const p4 = v.slice(0,4);
+      const p3 = v.slice(0,3);
+      p4Count.set(p4, (p4Count.get(p4)||0)+1);
+      p3Count.set(p3, (p3Count.get(p3)||0)+1);
+    }
+
+    for(let i=0; i<out.length; i++){
+      let cur = (out[i] || '').replace(/[^0-9]/g,'');
+      if(!cur) continue;
+      if(/^\d{7}$/.test(cur)){ out[i] = cur; continue; }
+
+      // 上下行の7桁コード候補を収集
+      const prev7 = (i > 0 && /^\d{7}$/.test(out[i-1])) ? out[i-1] : null;
+      const next7 = (i < out.length-1 && /^\d{7}$/.test(out[i+1])) ? out[i+1] : null;
+      const neighborPrefixes = [];
+      if(prev7) neighborPrefixes.push(prev7.slice(0,4), prev7.slice(0,3));
+      if(next7) neighborPrefixes.push(next7.slice(0,4), next7.slice(0,3));
+
+      // 8桁の場合: 末尾または先頭に余分な1桁が付いたケースを上下行と比較して切り詰め
+      if(cur.length === 8){
+        const dropLast = cur.slice(0,7);
+        const dropFirst = cur.slice(1,8);
+        if(neighborPrefixes.includes(dropLast.slice(0,4)) || neighborPrefixes.includes(dropLast.slice(0,3))){
+          out[i] = dropLast;
+          continue;
+        }
+        if(neighborPrefixes.includes(dropFirst.slice(0,4)) || neighborPrefixes.includes(dropFirst.slice(0,3))){
+          out[i] = dropFirst;
+          continue;
+        }
+        out[i] = dropLast;
+        continue;
+      }
+
+      // 6桁以下の場合: 上下行と同じ先頭4桁/3桁プレフィックスがあれば補完を試みる
+      if(cur.length < 7){
+        for(const pref of neighborPrefixes){
+          if(cur.length + pref.length === 7){
+            out[i] = pref + cur;
+            break;
+          }
+          // 先頭部分が上下行のプレフィックスと一致し、末尾が欠けている場合
+          if(pref.startsWith(cur.slice(0, Math.min(cur.length, pref.length)))){
+            const base = prev7 || next7;
+            if(base && cur.length >= 4){
+              out[i] = cur.padEnd(7, base.slice(cur.length));
+              break;
+            }
+          }
+        }
+      }
+    }
+    return out;
   }
 
   function drawGuidePreview(gray,w,h,hLines,colBounds,yTop,yBot){
@@ -815,8 +886,8 @@ const GridCore=(function(){
     let colDefs=[
       {key:'loc',     name:'ロケーション', x0:w*0.015, x1:w*0.095, isDigit:false, target:true},
       {key:'shelf',   name:'棚区分',       x0:w*0.095, x1:w*0.128, isDigit:false, target:false},
-      {key:'code',    name:'商品コード',   x0:w*0.128, x1:w*0.188, isDigit:true,  target:true},
-      {key:'name',    name:'商品名称',     x0:w*0.188, x1:w*0.425, isDigit:false, target:false},
+      {key:'code',    name:'商品コード',   x0:w*0.126, x1:w*0.190, isDigit:true,  target:true},
+      {key:'name',    name:'商品名称',     x0:w*0.190, x1:w*0.425, isDigit:false, target:false},
       {key:'spec',    name:'規格',         x0:w*0.425, x1:w*0.515, isDigit:false, target:false},
       {key:'inCase',  name:'入数ケース',   x0:w*0.520, x1:w*0.553, isDigit:true,  target:false},
       {key:'inBall',  name:'入数ボール',   x0:w*0.553, x1:w*0.585, isDigit:true,  target:false},
@@ -854,8 +925,8 @@ const GridCore=(function(){
           foundHeader=true;
         }
         if(/商品コード/.test(txt)){
-          colDefs[2].x0 = Math.max(w*0.11, realX0 - 6);
-          colDefs[2].x1 = Math.min(w*0.21, realX1 + 6);
+          colDefs[2].x0 = Math.max(w*0.11, realX0 - 8);
+          colDefs[2].x1 = Math.min(w*0.215, realX1 + 8);
           foundHeader=true;
         }
       }
@@ -922,7 +993,7 @@ const GridCore=(function(){
     for(const w0 of pool) await setPsm(w0,7);
     const textTasks=tasks.filter(t=>!colDefs[t.j].isDigit);
     await runPool(pool,textTasks,async(wk,t)=>{
-      const obj=makeCell(gray,w,rects[t.i][t.j],th,false,null);
+      const obj=makeCell(gray,w,rects[t.i][t.j],th,false,null,false,1.0,18);
       if(!obj) return;
       const res=await wk.recognize(obj.cv);
       let val=tidy(res.data.text);
@@ -934,43 +1005,89 @@ const GridCore=(function(){
     },(d,n)=>{ if(id===runId) setStatus(label+': 文字項目を読み取り中... '+d+' / '+n); },id);
     if(id!==runId) return null;
 
-    // 2. 数字項目(ハイブリッド判定: 丸印除去版と元画像版の突き合わせで「〇→1」と「7消去」を防止)
+    // 2. 数字項目(ケース・ボール・バラ・商品コード)
     const digitTasks=tasks.filter(t=>colDefs[t.j].isDigit);
     await ensureDigitPool();
     const compareTasks=[];
+    const codeRetryTasks=[];
 
     await runPool(digitPool,digitTasks,async(wk,t)=>{
-      const r=rects[t.i][t.j];
-      const isStock=colDefs[t.j].key.startsWith('stk');
-      const padX=isStock ? Math.round((r.x1-r.x0)*0.05) : 2;
-      const padY=isStock ? Math.round((r.y1-r.y0)*0.05) : 1;
-      const subR={x0:r.x0+padX, x1:r.x1-padX, y0:r.y0+padY, y1:r.y1-padY};
+      const colKey=colDefs[t.j].key;
+      const isCode=(colKey==='code');
+      const isBallOrBara=(colKey==='stkBall' || colKey==='stkBara');
+      const isStock=colKey.startsWith('stk');
 
-      const obj=makeCell(gray,w,subR,th, fl.removeHandwriting && isStock, activeStyle);
+      const padX=isCode ? 1 : (isStock ? Math.round((rects[t.i][t.j].x1-rects[t.i][t.j].x0)*0.04) : 2);
+      const padY=isCode ? 1 : (isStock ? Math.round((rects[t.i][t.j].y1-rects[t.i][t.j].y0)*0.04) : 1);
+      const subR={
+        x0:rects[t.i][t.j].x0+padX,
+        x1:rects[t.i][t.j].x1-padX,
+        y0:rects[t.i][t.j].y0+padY,
+        y1:rects[t.i][t.j].y1-padY
+      };
+
+      const obj=makeCell(gray,w,subR,th, fl.removeHandwriting && isStock, activeStyle, isBallOrBara, 1.0, 18);
       if(!obj) return;
       const res=await wk.recognize(obj.cv);
-      const cleanedVal=tidyDigits(res.data.text);
+      const val=tidyDigits(res.data.text);
       obj.cv.width=obj.cv.height=0;
 
-      if(fl.removeHandwriting && isStock){
-        compareTasks.push({t, subR, cleanedVal, hadCircle:obj.hadCircle});
+      if(isCode){
+        cells[t.i][t.j]=val;
+        if(fl.fixCode7 && val.length !== 7){
+          codeRetryTasks.push({t, subR});
+        }
+      } else if(fl.removeHandwriting && isStock){
+        compareTasks.push({t, subR, cleanedVal:val, hadCircle:obj.hadCircle, isBallOrBara});
       } else {
-        cells[t.i][t.j]=cleanedVal;
+        cells[t.i][t.j]=val;
       }
-    },(d,n)=>{ if(id===runId) setStatus(label+': 数値・丸印除去OCR中... '+d+' / '+n); },id);
+    },(d,n)=>{ if(id===runId) setStatus(label+': 数値・コードOCR中... '+d+' / '+n); },id);
     if(id!==runId) return null;
 
+    // 3. ボール・バラ欄のハイブリッド突き合わせ
     if(compareTasks.length){
       await runPool(digitPool,compareTasks,async(wk,item)=>{
-        const rawObj=makeCell(gray,w,item.subR,th,false,null);
+        const rawObj=makeCell(gray,w,item.subR,th,false,null,false,1.15,24);
         let rawVal='';
         if(rawObj){
           const rRes=await wk.recognize(rawObj.cv);
           rawVal=tidyDigits(rRes.data.text);
           rawObj.cv.width=rawObj.cv.height=0;
         }
-        cells[item.t.i][item.t.j]=chooseBestDigit(item.cleanedVal, rawVal, item.hadCircle);
-      },(d,n)=>{ if(id===runId) setStatus(label+': 「7」保護・丸印誤認補正中... '+d+' / '+n); },id);
+        cells[item.t.i][item.t.j]=chooseBestDigit(item.cleanedVal, rawVal, item.hadCircle, item.isBallOrBara);
+      },(d,n)=>{ if(id===runId) setStatus(label+': ボール・バラ消去落ち防止補正中... '+d+' / '+n); },id);
+    }
+
+    // 4. 商品コード(7桁)の再読み込み＆上下行参照補正
+    const codeColIdx=colDefs.findIndex(c=>c.key==='code');
+    if(fl.fixCode7 && codeColIdx>=0){
+      if(codeRetryTasks.length){
+        await runPool(digitPool,codeRetryTasks,async(wk,rt)=>{
+          // 広めの余白・高拡大率・別閾値で再読込
+          const wideR={
+            x0:Math.max(0, rt.subR.x0-4),
+            x1:Math.min(w-1, rt.subR.x1+4),
+            y0:rt.subR.y0,
+            y1:rt.subR.y1
+          };
+          const obj2=makeCell(gray,w,wideR,Math.min(230,th+15),false,null,false,1.25,26);
+          if(obj2){
+            const res2=await wk.recognize(obj2.cv);
+            const v2=tidyDigits(res2.data.text);
+            obj2.cv.width=obj2.cv.height=0;
+            if(v2.length === 7 || (v2.length > cells[rt.t.i][rt.t.j].length && v2.length <= 8)){
+              cells[rt.t.i][rt.t.j]=v2;
+            }
+          }
+        },(d,n)=>{ if(id===runId) setStatus(label+': 7桁商品コードを再読込中... '+d+' / '+n); },id);
+      }
+
+      const rawCodeCol=cells.map(row=>row[codeColIdx]);
+      const refinedCodeCol=refineSevenDigitCodes(rawCodeCol);
+      for(let i=0;i<nr;i++){
+        cells[i][codeColIdx]=refinedCodeCol[i];
+      }
     }
 
     const prev=drawGuidePreview(gray,w,h,hLines,colDefs,rows[0].y0,rows[rows.length-1].y1);
@@ -1026,7 +1143,7 @@ const GridCore=(function(){
     await ensurePool(lang);
     for(const w0 of pool) await setPsm(w0,7);
     await runPool(pool,tasks,async(wk,t)=>{
-      const obj=makeCell(gray,w,rects[t.i][t.j],th,fl.removeHandwriting,null);
+      const obj=makeCell(gray,w,rects[t.i][t.j],th,fl.removeHandwriting,null,true,1.0,18);
       if(!obj) return;
       const res=await wk.recognize(obj.cv);
       cells[t.i][t.j]=tidy(res.data.text);
@@ -1059,7 +1176,7 @@ const GridCore=(function(){
     setStatus('中止しました。');
   });
 
-  [ocr.mode,ocr.lang,ocr.layout,ocr.digits,ocr.outside,ctl.removeHandwriting,ctl.calibPages].forEach(el=>{
+  [ocr.mode,ocr.lang,ocr.layout,ocr.digits,ocr.outside,ctl.removeHandwriting,ctl.calibPages,ctl.fixCode7].forEach(el=>{
     el.addEventListener('change',()=>{ if(lastFile) load(lastFile); });
   });
 
@@ -1073,7 +1190,8 @@ const GridCore=(function(){
       digits:ocr.digits.checked,
       outside:ocr.outside.checked,
       removeHandwriting:ctl.removeHandwriting.checked,
-      calibPages:ctl.calibPages.value
+      calibPages:ctl.calibPages.value,
+      fixCode7:ctl.fixCode7.checked
     };
     pdfName=file.name.replace(/\.[^.]+$/,'');
     fileInfo.textContent=file.name+' ('+(file.size/1024/1024).toFixed(2)+' MB)';
@@ -1157,7 +1275,7 @@ const GridCore=(function(){
         setStatus('文字を認識できませんでした。画像が不鮮明な可能性があります。','warn');
         return;
       }
-      if(ocrPages>0) note=' (ハイブリッド補正で '+gridPages+' ページ抽出しました)';
+      if(ocrPages>0) note=' (ボール・バラ保護＆7桁コード補正で '+gridPages+' ページ抽出しました)';
       current=0;
       rebuild();
     }catch(err){
@@ -1254,9 +1372,9 @@ const GridCore=(function(){
   }
 
   const numRe=/^-?\d{1,3}(,\d{3})+(\.\d+)?$|^-?\d+(\.\d+)?$/;
-  function convert(v,o,isHeaderRow){
+  function convert(v,o,isHeaderRow,isCodeCol){
     if(v===undefined||v===null) return '';
-    if(isHeaderRow || !o.num) return v;
+    if(isHeaderRow || isCodeCol || !o.num) return v;
     const t=String(v).trim();
     if(numRe.test(t)){
       const plain=t.replace(/,/g,'');
@@ -1278,7 +1396,10 @@ const GridCore=(function(){
         no:p.no,
         ocr:!!p.ocr,
         isInventory:isInv,
-        grid:g.map((row,rIdx)=>row.map(cell=>convert(cell,o,isInv && rIdx===0))),
+        grid:g.map((row,rIdx)=>row.map((cell,cIdx)=>{
+          const isCodeCol = isInv && row.length>=2 && cIdx===1; // 対象5項目時: 0=ロケーション, 1=商品コード
+          return convert(cell,o,isInv && rIdx===0,isCodeCol);
+        })),
         prev:p.gp?p.gp.prev:null
       };
     });
