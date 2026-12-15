@@ -407,4 +407,763 @@ const GridCore=(function(){
   const dl=$('dl'), statusEl=$('status'), previewPanel=$('previewPanel'), tabs=$('tabs'), tbl=$('tbl');
   const gridView=$('gridView'), gridHolder=$('gridHolder');
   const ctl={
-    mode:$('mode'),gap:$
+    mode:$('mode'),gap:$('gap'),colTol:$('colTol'),yTol:$('yTol'),
+    sheetMode:$('sheetMode'),num:$('num'),targetOnly:$('targetOnly')
+  };
+
+  let pdfName='', pages=[];
+  let results=[];
+  let current=0;
+
+  if(!window.pdfjsLib || !window.XLSX){
+    setStatus('ライブラリの読み込みに失敗しました。ネットワーク接続を確認して再読み込みしてください。','err');
+  } else {
+    pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  }
+
+  function setStatus(t,cls){ statusEl.textContent=t; statusEl.className='status'+(cls?' '+cls:''); }
+  const tick=()=>new Promise(r=>setTimeout(r,0));
+
+  /* ---------- ファイル入力 ---------- */
+  drop.addEventListener('click',()=>fileIn.click());
+  drop.addEventListener('keydown',e=>{ if(e.key==='Enter'||e.key===' '){e.preventDefault();fileIn.click();} });
+  ['dragenter','dragover'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add('over');}));
+  ['dragleave','drop'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.remove('over');}));
+  drop.addEventListener('drop',e=>{ const f=e.dataTransfer.files[0]; if(f) load(f); });
+  fileIn.addEventListener('change',()=>{ if(fileIn.files[0]) load(fileIn.files[0]); });
+
+  /* ---------- OCRワーカー管理 ---------- */
+  const ocr={mode:$('ocrMode'),lang:$('ocrLang'),layout:$('layout'),digits:$('digits'),outside:$('outside')};
+  const cancelBtn=$('cancel');
+  let lastFile=null, runId=0, ocrProgCb=null, note='';
+  let pool=[], poolLang='', digitPool=[];
+
+  const isPdf=f=>/\.pdf$/i.test(f.name)||f.type==='application/pdf';
+  const isImage=f=>/^image\//.test(f.type)||/\.(png|jpe?g|bmp|webp|gif|tiff?)$/i.test(f.name);
+
+  function poolSize(){
+    const mobile=/iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+    const hc=navigator.hardwareConcurrency||4;
+    return mobile ? 2 : Math.max(1,Math.min(4,hc-1));
+  }
+  async function killPool(){
+    const all=pool.concat(digitPool); pool=[]; digitPool=[]; poolLang='';
+    for(const w of all){ try{ await w.terminate(); }catch(e){} }
+  }
+  async function setPsm(w,psm){
+    if(w._psm===String(psm)) return;
+    await w.setParameters({tessedit_pageseg_mode:String(psm)});
+    w._psm=String(psm);
+  }
+  async function ensurePool(lang){
+    if(!window.Tesseract) throw new Error('OCRライブラリを読み込めませんでした。');
+    if(pool.length && poolLang===lang) return;
+    await killPool();
+    const mk=i=>Tesseract.createWorker(lang,1,{logger:m=>{ if(i===0 && ocrProgCb) ocrProgCb(m); }});
+    const first=await mk(0);
+    const n=poolSize();
+    const rest=await Promise.all(Array.from({length:n-1},(_,i)=>mk(i+1)));
+    pool=[first].concat(rest); poolLang=lang;
+  }
+  async function ensureDigitPool(){
+    if(digitPool.length) return;
+    const n=Math.min(2,poolSize());
+    digitPool=await Promise.all(Array.from({length:n},async()=>{
+      const w=await Tesseract.createWorker('eng',1,{});
+      await w.setParameters({tessedit_pageseg_mode:'7',tessedit_char_whitelist:'0123456789'});
+      w._psm='7';
+      return w;
+    }));
+  }
+  async function runPool(workers,tasks,fn,onProgress,id){
+    let idx=0, done=0;
+    await Promise.all(workers.map(async w=>{
+      while(idx<tasks.length){
+        if(id!==runId) return;
+        const t=tasks[idx++];
+        try{ await fn(w,t); }catch(e){ console.warn(e); }
+        done++; onProgress(done,tasks.length);
+      }
+    }));
+  }
+
+  const SYMBOL_ONLY=/^[|｜│┃¦∟└┗_\-—―ー~\[\]\(\)\{\}.,:;'"`○〇oO]+$/;
+  const CJK='\\u3000-\\u303f\\u3040-\\u30ff\\u3400-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef';
+  const reCjkGap=new RegExp('(['+CJK+'])\\s+(?=['+CJK+'])','g');
+  const reEdge=/^[\s|｜│┃¦∟└┗_\[\]\(\)（）]+|[\s|｜│┃¦∟└┗_\[\]\(\)（）]+$/g;
+
+  function tidy(s){
+    s=String(s||'').replace(/[\r\n\t]+/g,' ').replace(reEdge,'');
+    s=s.replace(reCjkGap,'$1');
+    return s.replace(/\s{2,}/g,' ').trim();
+  }
+  function tidyDigits(s){
+    return String(s||'').replace(/[^0-9]/g,'');
+  }
+
+  async function renderCanvas(page){
+    const base=page.getViewport({scale:1});
+    const scale=Math.min(4,3200/Math.max(base.width,base.height));
+    const vp=page.getViewport({scale:scale});
+    const cv=document.createElement('canvas');
+    cv.width=Math.ceil(vp.width); cv.height=Math.ceil(vp.height);
+    const ctx=cv.getContext('2d');
+    ctx.fillStyle='#fff'; ctx.fillRect(0,0,cv.width,cv.height);
+    await page.render({canvasContext:ctx,viewport:vp}).promise;
+    return {cv:cv,scale:scale};
+  }
+
+  function canvasToGray(cv){
+    const w=cv.width,h=cv.height;
+    const d=cv.getContext('2d',{willReadFrequently:true}).getImageData(0,0,w,h).data;
+    const g=new Uint8Array(w*h);
+    for(let i=0,j=0;i<g.length;i++,j+=4) g[i]=(d[j]*77+d[j+1]*150+d[j+2]*29)>>8;
+    return g;
+  }
+  function grayToCanvas(g,w,h){
+    const cv=document.createElement('canvas'); cv.width=w; cv.height=h;
+    const ctx=cv.getContext('2d'); const im=ctx.createImageData(w,h); const d=im.data;
+    for(let i=0,j=0;i<g.length;i++,j+=4){ d[j]=d[j+1]=d[j+2]=g[i]; d[j+3]=255; }
+    ctx.putImageData(im,0,0);
+    return cv;
+  }
+
+  /* 1マス分の画像を切り出し(上下の横線や枠線を削り、文字だけを残す) */
+  function makeCell(gray,w,r,th){
+    let x0=r.x0,x1=r.x1,y0=r.y0,y1=r.y1;
+    const dk=(x,y)=>gray[y*w+x]<=th;
+    // 上下の薄い横線のかけらを除去
+    for(let k=0;k<6 && y1-y0>8;k++){ let c=0; for(let x=x0;x<=x1;x++) if(dk(x,y0)) c++; if(c>0.4*(x1-x0+1)) y0++; else break; }
+    for(let k=0;k<6 && y1-y0>8;k++){ let c=0; for(let x=x0;x<=x1;x++) if(dk(x,y1)) c++; if(c>0.4*(x1-x0+1)) y1--; else break; }
+    const cw=x1-x0+1, ch=y1-y0+1;
+    if(cw<4||ch<4) return null;
+
+    const small=document.createElement('canvas'); small.width=cw; small.height=ch;
+    const sctx=small.getContext('2d'); const im=sctx.createImageData(cw,ch); const d=im.data;
+    for(let y=0;y<ch;y++){
+      for(let x=0;x<cw;x++){
+        const v=gray[(y0+y)*w+x0+x], j=(y*cw+x)*4;
+        d[j]=d[j+1]=d[j+2]=v; d[j+3]=255;
+      }
+    }
+    sctx.putImageData(im,0,0);
+
+    const k=Math.max(1.2,Math.min(2.8,52/ch)), pad=18;
+    const out=document.createElement('canvas');
+    out.width=Math.round(cw*k)+pad*2; out.height=Math.round(ch*k)+pad*2;
+    const octx=out.getContext('2d');
+    octx.fillStyle='#fff'; octx.fillRect(0,0,out.width,out.height);
+    octx.imageSmoothingEnabled=true; octx.imageSmoothingQuality='high';
+    octx.drawImage(small,pad,pad,Math.round(cw*k),Math.round(ch*k));
+    small.width=small.height=0;
+    return out;
+  }
+
+  /* プレビュー用画像描画(青=横線, 赤=列境界) */
+  function drawGuidePreview(gray,w,h,hLines,colBounds,yTop,yBot){
+    const W=1000, k=W/w;
+    const c=document.createElement('canvas'); c.width=W; c.height=Math.round(h*k);
+    const ctx=c.getContext('2d');
+    const full=grayToCanvas(gray,w,h);
+    ctx.drawImage(full,0,0,c.width,c.height);
+    full.width=full.height=0;
+
+    // 青線: 検出した横罫線
+    ctx.lineWidth=1.5;
+    ctx.strokeStyle='#1e50e0';
+    hLines.forEach(l=>{
+      ctx.beginPath();
+      ctx.moveTo(w*0.015*k, l.c*k);
+      ctx.lineTo(w*0.985*k, l.c*k);
+      ctx.stroke();
+    });
+
+    // 赤線: 固定列の境界
+    ctx.lineWidth=1.8;
+    ctx.strokeStyle='#e0301e';
+    colBounds.forEach(col=>{
+      ctx.strokeRect(col.x0*k, yTop*k, (col.x1-col.x0)*k, (yBot-yTop)*k);
+    });
+    return c;
+  }
+
+  /* ---------- ★棚卸指示リスト専用(横罫線＋固定列テンプレート) OCR ---------- */
+  async function inventoryGridOcr(cv,lang,label,id,fl){
+    const w=cv.width, h=cv.height;
+    setStatus(label+': 傾き補正と薄い横罫線を検出中...');
+    await tick();
+
+    let gray=canvasToGray(cv);
+    let bin=GridCore.binarize(gray, 22); // 薄い横罫線を拾うため感度高め
+    const tl=GridCore.estimateTilt(bin,w,h);
+    if(Math.abs(tl.m)>0.0003||Math.abs(tl.n)>0.0003){
+      gray=GridCore.warp(gray,w,h,tl.m,tl.n);
+      bin=GridCore.binarize(gray, 22);
+    }
+    if(id!==runId) return null;
+
+    // 1. 横罫線をすべて検出
+    const hLines=GridCore.detectHorizontalLines(bin,w,h);
+    if(hLines.length<3) return null;
+
+    // 2. ヘッダー帯から列のX座標を自動キャリブレーション(帳票の比率を基準に微調整)
+    // 標準レイアウト比率(画像幅wに対する割合)
+    let colDefs=[
+      {key:'loc',     name:'ロケーション', x0:w*0.015, x1:w*0.095, isDigit:false, target:true},
+      {key:'shelf',   name:'棚区分',       x0:w*0.095, x1:w*0.128, isDigit:false, target:false},
+      {key:'code',    name:'商品コード',   x0:w*0.128, x1:w*0.188, isDigit:true,  target:true},
+      {key:'name',    name:'商品名称',     x0:w*0.188, x1:w*0.425, isDigit:false, target:false},
+      {key:'spec',    name:'規格',         x0:w*0.425, x1:w*0.515, isDigit:false, target:false},
+      {key:'inCase',  name:'入数ケース',   x0:w*0.520, x1:w*0.553, isDigit:true,  target:false},
+      {key:'inBall',  name:'入数ボール',   x0:w*0.553, x1:w*0.585, isDigit:true,  target:false},
+      {key:'stkCase', name:'在庫ケース',   x0:w*0.588, x1:w*0.635, isDigit:true,  target:true},
+      {key:'stkBall', name:'在庫ボール',   x0:w*0.635, x1:w*0.682, isDigit:true,  target:true},
+      {key:'stkBara', name:'在庫バラ',     x0:w*0.682, x1:w*0.728, isDigit:true,  target:true},
+      {key:'actCase', name:'実績ケース',   x0:w*0.728, x1:w*0.775, isDigit:true,  target:false},
+      {key:'actBall', name:'実績ボール',   x0:w*0.775, x1:w*0.822, isDigit:true,  target:false},
+      {key:'actBara', name:'実績バラ',     x0:w*0.822, x1:w*0.868, isDigit:true,  target:false},
+      {key:'noTag',   name:'棚札無',       x0:w*0.868, x1:w*0.910, isDigit:false, target:false},
+      {key:'fresh',   name:'鮮度',         x0:w*0.910, x1:w*0.985, isDigit:false, target:false}
+    ];
+
+    // OCR準備
+    setStatus(label+': OCRエンジンを準備中...');
+    await ensurePool(lang);
+    const wk0=pool[0];
+
+    // ヘッダー行(一番上の横線〜2番目の横線)を読んでX座標のズレを自動補正
+    const topBandY0=Math.max(0, Math.round(hLines[0].c - h*0.035));
+    const topBandY1=Math.min(h-1, Math.round(hLines[1].c + 2));
+    const hdrCv=makeCell(gray,w,{x0:0,x1:w-1,y0:topBandY0,y1:topBandY1},200);
+    let dataStartLineIdx=0;
+    if(hdrCv){
+      await setPsm(wk0,6);
+      const hRes=await wk0.recognize(hdrCv);
+      hdrCv.width=hdrCv.height=0;
+      const kScale=Math.max(1.2,Math.min(2.8,52/(topBandY1-topBandY0+1)));
+      const pad=18;
+      // 「ロケーション」「商品コード」等の文字位置が見つかれば全体オフセットを補正
+      let shiftX=0, foundHeader=false;
+      for(const wd of (hRes.data.words||[])){
+        const txt=(wd.text||'').replace(/\s+/g,'');
+        const realX0=(wd.bbox.x0-pad)/kScale;
+        const realX1=(wd.bbox.x1-pad)/kScale;
+        if(/ロケーション/.test(txt) && realX0 < w*0.15){
+          shiftX = realX0 - (w*0.025);
+          foundHeader=true;
+        }
+        if(/商品コード/.test(txt)){
+          colDefs[2].x0 = Math.max(w*0.11, realX0 - 6);
+          colDefs[2].x1 = Math.min(w*0.21, realX1 + 6);
+          foundHeader=true;
+        }
+      }
+      if(foundHeader && Math.abs(shiftX)<w*0.04){
+        colDefs.forEach(c=>{ c.x0+=shiftX; c.x1+=shiftX; });
+      }
+      // ヘッダー下線の次の線からデータ行開始
+      if(/ロケーション|商品|在庫/.test(hRes.data.text||'')){
+        dataStartLineIdx=1;
+      }
+    }
+
+    // 3. 横罫線ペアから行リストを作成(上下に絶対ズレない)
+    const rows=[];
+    for(let i=dataStartLineIdx; i<hLines.length-1; i++){
+      const y0=Math.round(hLines[i].c + Math.ceil(hLines[i].t/2) + 1);
+      const y1=Math.round(hLines[i+1].c - Math.ceil(hLines[i+1].t/2) - 1);
+      if(y1-y0 >= Math.max(12, h*0.015)){
+        rows.push({y0,y1});
+      }
+    }
+    if(!rows.length) return null;
+
+    // 4. 各行×各列のマス目をOCR
+    const ncol=colDefs.length;
+    const nr=rows.length;
+    const th=Math.min(215,Math.max(60,GridCore.otsu(gray)));
+    const rects=[], tasks=[];
+    const cells=Array.from({length:nr},()=>Array(ncol).fill(''));
+
+    for(let i=0;i<nr;i++){
+      rects.push([]);
+      for(let j=0;j<ncol;j++){
+        const r={
+          x0:Math.max(0,Math.round(colDefs[j].x0)),
+          x1:Math.min(w-1,Math.round(colDefs[j].x1)),
+          y0:Math.max(0,rows[i].y0),
+          y1:Math.min(h-1,rows[i].y1)
+        };
+        rects[i].push(r);
+
+        // 黒画素チェック(空欄セルはOCRスキップ)
+        let ink=0;
+        for(let y=r.y0;y<=r.y1;y++){
+          const rowOff=y*w;
+          for(let x=r.x0;x<=r.x1;x++) if(gray[rowOff+x]<=th) ink++;
+        }
+        const rh=r.y1-r.y0+1;
+        if(ink < Math.max(8, 0.01*rh*rh)) continue;
+        tasks.push({i,j});
+      }
+    }
+
+    // 通常文字(ロケーション・商品名称など)の読み取り
+    for(const w0 of pool) await setPsm(w0,7);
+    const textTasks=tasks.filter(t=>!colDefs[t.j].isDigit);
+    await runPool(pool,textTasks,async(wk,t)=>{
+      const c=makeCell(gray,w,rects[t.i][t.j],th);
+      if(!c) return;
+      const res=await wk.recognize(c);
+      let val=tidy(res.data.text);
+      // ロケーション列の誤認識補正(例: 1AB00001 の I/l を 1 に、O を 0 に)
+      if(colDefs[t.j].key==='loc' && val){
+        val=val.replace(/^[Il|]/,'1').replace(/\s+/g,'').toUpperCase();
+      }
+      cells[t.i][t.j]=val;
+      c.width=c.height=0;
+    },(d,n)=>{ if(id===runId) setStatus(label+': 文字項目を読み取り中... '+d+' / '+n); },id);
+    if(id!==runId) return null;
+
+    // 数字項目(商品コード・在庫数など)を数字専用OCRで読み取り(手書き丸印を強力除外)
+    const digitTasks=tasks.filter(t=>colDefs[t.j].isDigit);
+    await ensureDigitPool();
+    await runPool(digitPool,digitTasks,async(wk,t)=>{
+      const r=rects[t.i][t.j];
+      // 在庫数セルは左右端に丸印の線が掛かりやすいため内側を少しトリミング
+      const isStock=colDefs[t.j].key.startsWith('stk');
+      const padX=isStock ? Math.round((r.x1-r.x0)*0.10) : 2;
+      const padY=isStock ? Math.round((r.y1-r.y0)*0.10) : 1;
+      const subR={x0:r.x0+padX, x1:r.x1-padX, y0:r.y0+padY, y1:r.y1-padY};
+      const c=makeCell(gray,w,subR,th);
+      if(!c) return;
+      const res=await wk.recognize(c);
+      let v=tidyDigits(res.data.text);
+      // 丸印の左右端が「1」や「0」として誤認され桁数が異常に増えた場合の補正
+      if(isStock && v.length>=4 && /^0/.test(v)) v=v.replace(/^0+/,'')||'0';
+      if(isStock && v.length>=4 && /0$/.test(v) && v.length>3) v=v.slice(0,-1);
+      cells[t.i][t.j]=v;
+      c.width=c.height=0;
+    },(d,n)=>{ if(id===runId) setStatus(label+': 数値・コードを読み取り中... '+d+' / '+n); },id);
+    if(id!==runId) return null;
+
+    // プレビュー用ガイド画像生成
+    const prev=drawGuidePreview(gray,w,h,hLines,colDefs,rows[0].y0,rows[rows.length-1].y1);
+
+    return {
+      isInventory:true,
+      colDefs:colDefs,
+      cells:cells,
+      rowY:rows.map(r=>r.y0),
+      colX:colDefs.map(c=>c.x0),
+      ncols:ncol,
+      yTop:hLines[0].c,
+      yBot:hLines[hLines.length-1].c,
+      out:[],
+      prev:prev,
+      nTasks:tasks.length
+    };
+  }
+
+  /* ---------- 従来の格子罫線OCR ---------- */
+  async function gridOcr(cv,lang,label,id,fl){
+    const w=cv.width,h=cv.height;
+    setStatus(label+': 罫線を検出中...');
+    await tick();
+    let gray=canvasToGray(cv);
+    let bin=GridCore.binarize(gray,15);
+    const tl=GridCore.estimateTilt(bin,w,h);
+    if(Math.abs(tl.m)>0.0004||Math.abs(tl.n)>0.0004){ gray=GridCore.warp(gray,w,h,tl.m,tl.n); bin=GridCore.binarize(gray,15); }
+    if(id!==runId) return null;
+    const g=GridCore.detectGrid(bin,w,h);
+    if(!g||g.hlines.length<2) return null;
+    const cc=GridCore.buildCells(g);
+    const nr=cc.rows.length, ncol=cc.cols.length;
+    if(nr<1||ncol<2) return null;
+    const th=Math.min(215,Math.max(60,GridCore.otsu(gray)));
+
+    const rects=[], tasks=[];
+    const cells=Array.from({length:nr},()=>Array(ncol).fill(''));
+    for(let i=0;i<nr;i++){
+      rects.push([]);
+      for(let j=0;j<ncol;j++){
+        const r={x0:Math.round(cc.cols[j].x0+2),x1:Math.round(cc.cols[j].x1-2),y0:Math.round(cc.rows[i].y0+2),y1:Math.round(cc.rows[i].y1-2)};
+        r.x0=Math.max(0,r.x0); r.y0=Math.max(0,r.y0); r.x1=Math.min(w-1,r.x1); r.y1=Math.min(h-1,r.y1);
+        rects[i].push(r);
+        if(r.x1-r.x0<4||r.y1-r.y0<4) continue;
+        let ink=0;
+        for(let y=r.y0;y<=r.y1;y++){ const row=y*w; for(let x=r.x0;x<=r.x1;x++) if(gray[row+x]<=th) ink++; }
+        const area=(r.x1-r.x0+1)*(r.y1-r.y0+1), rh=r.y1-r.y0+1;
+        if(ink<Math.max(10,0.012*rh*rh) || ink/area>0.65) continue;
+        tasks.push({i:i,j:j});
+      }
+    }
+
+    await ensurePool(lang);
+    for(const w0 of pool) await setPsm(w0,7);
+    await runPool(pool,tasks,async(wk,t)=>{
+      const c=makeCell(gray,w,rects[t.i][t.j],th);
+      if(!c) return;
+      const res=await wk.recognize(c);
+      cells[t.i][t.j]=tidy(res.data.text);
+      c.width=c.height=0;
+    },(d,n)=>{ if(id===runId) setStatus(label+': マス目を読み取り中... '+d+' / '+n); },id);
+
+    const prev=drawGuidePreview(gray,w,h,g.hlines,cc.cols,g.yTop,g.yBot);
+    return {cells:cells,rowY:cc.rows.map(r=>r.y0),colX:cc.cols.map(c=>c.x0),ncols:ncol,yTop:g.yTop,yBot:g.yBot,out:[],prev:prev,nTasks:tasks.length};
+  }
+
+  /* 汎用文字位置OCR */
+  async function ocrCanvas(canvas,scale,lang,label,id){
+    await ensurePool(lang);
+    const w=pool[0];
+    await setPsm(w,3);
+    const res=await w.recognize(canvas);
+    const items=[];
+    for(const wd of (res.data.words||[])){
+      const s=(wd.text||'').trim();
+      if(!s || wd.confidence<30 || SYMBOL_ONLY.test(s)) continue;
+      const b=wd.bbox;
+      items.push({s:s,x:b.x0/scale,y:-b.y1/scale,w:(b.x1-b.x0)/scale,h:Math.max(1,(b.y1-b.y0)/scale)});
+    }
+    return items;
+  }
+
+  cancelBtn.addEventListener('click',()=>{
+    runId++;
+    killPool();
+    cancelBtn.hidden=true; prog.hidden=true;
+    setStatus('中止しました。');
+  });
+
+  [ocr.mode,ocr.lang,ocr.layout,ocr.digits,ocr.outside].forEach(el=>el.addEventListener('change',()=>{ if(lastFile) load(lastFile); }));
+
+  /* ---------- 読み込み ---------- */
+  async function load(file){
+    if(!isPdf(file) && !isImage(file)){ setStatus('PDFまたは画像ファイルを選んでください。','err'); return; }
+    lastFile=file;
+    const my=++runId;
+    const om=ocr.mode.value, lang=ocr.lang.value, layout=ocr.layout.value;
+    const fl={digits:ocr.digits.checked,outside:ocr.outside.checked};
+    pdfName=file.name.replace(/\.[^.]+$/,'');
+    fileInfo.textContent=file.name+' ('+(file.size/1024/1024).toFixed(2)+' MB)';
+    dl.disabled=true; previewPanel.hidden=true; pages=[]; results=[]; note='';
+    setStatus('読み込み中...');
+    prog.hidden=false; prog.max=1; prog.value=0; cancelBtn.hidden=false;
+
+    try{
+      let ocrPages=0, gridPages=0, totalItems=0;
+      if(!isPdf(file)){
+        const bmp=await createImageBitmap(file);
+        const k=Math.min(3,3200/Math.max(bmp.width,bmp.height));
+        const cv=document.createElement('canvas');
+        cv.width=Math.round(bmp.width*k); cv.height=Math.round(bmp.height*k);
+        const ctx=cv.getContext('2d');
+        ctx.fillStyle='#fff'; ctx.fillRect(0,0,cv.width,cv.height);
+        ctx.imageSmoothingQuality='high';
+        ctx.drawImage(bmp,0,0,cv.width,cv.height);
+
+        let gp=null;
+        if(layout==='inventory') gp=await inventoryGridOcr(cv,lang,'画像',my,fl);
+        if(!gp && (layout==='grid' || layout==='inventory')) gp=await gridOcr(cv,lang,'画像',my,fl);
+        if(my!==runId) return;
+
+        if(gp){ pages.push({no:1,items:[],ocr:true,gp:gp}); gridPages=1; totalItems=gp.cells.length; }
+        else {
+          const items=await ocrCanvas(cv,cv.width/595,lang,'画像',my);
+          if(my!==runId) return;
+          pages.push({no:1,items:items,ocr:true}); totalItems=items.length;
+        }
+        ocrPages=1;
+      } else {
+        const buf=await file.arrayBuffer();
+        const task=pdfjsLib.getDocument({
+          data:buf,
+          cMapUrl:'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/',
+          cMapPacked:true
+        });
+        const pdf=await task.promise;
+        prog.max=pdf.numPages;
+
+        for(let n=1;n<=pdf.numPages;n++){
+          if(my!==runId) return;
+          const page=await pdf.getPage(n);
+          let items=[];
+          if(om!=='all'){
+            setStatus('文字を読み取り中... '+n+' / '+pdf.numPages+' ページ');
+            const tc=await page.getTextContent();
+            for(const it of tc.items){
+              if(!it.str || !it.str.trim()) continue;
+              const h=Math.abs(it.height)||Math.abs(it.transform[3])||10;
+              items.push({s:it.str,x:it.transform[4],y:it.transform[5],w:it.width,h:h});
+            }
+          }
+          const chars=items.reduce((a,i)=>a+i.s.length,0);
+          let usedOcr=false, gp=null;
+          if(om==='all' || (om==='auto' && chars<15)){
+            const label=n+' / '+pdf.numPages+' ページ';
+            setStatus(label+': 高解像度で画像化中...');
+            await tick();
+            const r=await renderCanvas(page);
+            if(layout==='inventory') gp=await inventoryGridOcr(r.cv,lang,label,my,fl);
+            if(!gp && (layout==='grid' || layout==='inventory')) gp=await gridOcr(r.cv,lang,label,my,fl);
+            if(my!==runId) return;
+
+            if(gp){ usedOcr=true; ocrPages++; gridPages++; items=[]; }
+            else {
+              const o=await ocrCanvas(r.cv,r.scale,lang,label,my);
+              if(my!==runId) return;
+              items=o; usedOcr=true; ocrPages++;
+            }
+            r.cv.width=r.cv.height=0;
+          }
+          totalItems+=gp?gp.cells.length:items.length;
+          pages.push({no:n,items:items,ocr:usedOcr,gp:gp});
+          prog.value=n;
+        }
+      }
+      if(my!==runId) return;
+      if(totalItems===0){
+        setStatus('文字を認識できませんでした。画像が不鮮明な可能性があります。','warn');
+        return;
+      }
+      if(ocrPages>0) note=' (罫線・列位置ベースで '+gridPages+' ページ抽出しました)';
+      current=0;
+      rebuild();
+    }catch(err){
+      if(my!==runId) return;
+      console.error(err);
+      setStatus('読み込みに失敗しました: '+(err && err.message ? err.message : err),'err');
+    }finally{
+      if(my===runId){ prog.hidden=true; cancelBtn.hidden=true; }
+    }
+  }
+
+  /* ---------- 行・列の組み立て ---------- */
+  function opts(){
+    return {
+      mode:ctl.mode.value,
+      gap:parseFloat(ctl.gap.value),
+      colTol:parseFloat(ctl.colTol.value),
+      yTol:parseFloat(ctl.yTol.value),
+      sheetMode:ctl.sheetMode.value,
+      num:ctl.num.checked,
+      targetOnly:ctl.targetOnly.checked
+    };
+  }
+
+  function buildRows(items,o){
+    if(!items.length) return [];
+    const its=items.slice().sort((a,b)=>b.y-a.y||a.x-b.x);
+    const rows=[];
+    for(const it of its){
+      const last=rows[rows.length-1];
+      if(last && Math.abs(last.y-it.y)<=Math.max(2,Math.min(last.h,it.h)*o.yTol)){
+        last.items.push(it); last.h=Math.max(last.h,it.h);
+      } else rows.push({y:it.y,h:it.h,items:[it]});
+    }
+    for(const r of rows){
+      r.items.sort((a,b)=>a.x-b.x);
+      const cells=[]; let cur=null;
+      for(const it of r.items){
+        if(!cur){ cur={s:it.s,x0:it.x,x1:it.x+it.w}; continue; }
+        const gap=it.x-cur.x1;
+        if(o.mode==='auto' && gap>it.h*o.gap){
+          cells.push(cur); cur={s:it.s,x0:it.x,x1:it.x+it.w};
+        } else {
+          cur.s+=it.s; cur.x1=Math.max(cur.x1,it.x+it.w);
+        }
+      }
+      if(cur) cells.push(cur);
+      r.cells=cells;
+    }
+    return rows;
+  }
+
+  function buildGrid(items,o){
+    const rows=buildRows(items,o);
+    if(!rows.length) return [];
+    if(o.mode==='line') return rows.map(r=>[r.cells.map(c=>c.s).join(' ')]);
+    const xs=[];
+    rows.forEach(r=>r.cells.forEach(c=>xs.push(c.x0)));
+    xs.sort((a,b)=>a-b);
+    const anchors=[]; let grp=[];
+    for(const x of xs){
+      if(grp.length && x-grp[grp.length-1]>o.colTol){
+        anchors.push(grp.reduce((a,b)=>a+b,0)/grp.length); grp=[];
+      }
+      grp.push(x);
+    }
+    if(grp.length) anchors.push(grp.reduce((a,b)=>a+b,0)/grp.length);
+    const nearest=x=>{
+      let best=0,bd=Infinity;
+      for(let i=0;i<anchors.length;i++){ const d=Math.abs(anchors[i]-x); if(d<bd){bd=d;best=i;} }
+      return best;
+    };
+    const grid=[];
+    for(const r of rows){
+      const line=[]; let minCol=0;
+      for(const c of r.cells){
+        let col=Math.max(nearest(c.x0),minCol);
+        while(line[col]!==undefined) col++;
+        line[col]=c.s; minCol=col+1;
+      }
+      grid.push(line);
+    }
+    return grid;
+  }
+
+  function composeGrid(gp,o){
+    // 棚卸指示リスト専用モードの場合: 指定5項目フィルタ & ヘッダー付与
+    if(gp.isInventory && gp.colDefs){
+      const idxs=gp.colDefs.map((c,i)=>({c,i})).filter(x=>!o.targetOnly || x.c.target);
+      const header=idxs.map(x=>x.c.name);
+      const body=gp.cells.map(row=>idxs.map(x=>row[x.i]||''));
+      // 全列空欄のノイズ行は除外
+      const filtered=body.filter(r=>r.some(v=>v!==''));
+      return [header, ...filtered];
+    }
+    return gp.cells.map(line=>line.slice());
+  }
+
+  const numRe=/^-?\d{1,3}(,\d{3})+(\.\d+)?$|^-?\d+(\.\d+)?$/;
+  function convert(v,o,isHeaderRow){
+    if(v===undefined||v===null) return '';
+    if(isHeaderRow || !o.num) return v;
+    const t=String(v).trim();
+    if(numRe.test(t)){
+      const plain=t.replace(/,/g,'');
+      // 先頭が0で2桁以上(商品コード 0619099 等)は文字列のまま保持
+      if(/^0\d+/.test(plain)) return v;
+      if(plain.replace(/[-.]/g,'').length>15) return v;
+      const n=Number(plain);
+      if(isFinite(n)) return n;
+    }
+    return v;
+  }
+
+  function rebuild(){
+    if(!pages.length) return;
+    const o=opts();
+    results=pages.map(p=>{
+      const g=p.gp ? composeGrid(p.gp,o) : buildGrid(p.items,o);
+      const isInv=!!(p.gp && p.gp.isInventory);
+      return {
+        no:p.no,
+        ocr:!!p.ocr,
+        isInventory:isInv,
+        grid:g.map((row,rIdx)=>row.map(cell=>convert(cell,o,isInv && rIdx===0))),
+        prev:p.gp?p.gp.prev:null
+      };
+    });
+    renderTabs(); renderPreview();
+    const rowsTotal=results.reduce((a,r)=>a+r.grid.length,0);
+    setStatus(pages.length+' ページ / '+rowsTotal+' 行を変換しました。'+note);
+    dl.disabled=false;
+    previewPanel.hidden=false;
+  }
+
+  /* ---------- プレビュー ---------- */
+  function renderTabs(){
+    tabs.innerHTML='';
+    results.forEach((r,i)=>{
+      const b=document.createElement('button');
+      b.type='button'; b.textContent=r.no+'ページ'+(r.ocr?'(OCR)':'');
+      b.setAttribute('aria-pressed',String(i===current));
+      b.addEventListener('click',()=>{ current=i; renderTabs(); renderPreview(); });
+      tabs.appendChild(b);
+    });
+  }
+
+  function renderPreview(){
+    tbl.innerHTML='';
+    const r=results[current];
+    gridHolder.innerHTML='';
+    if(r && r.prev){ gridView.hidden=false; gridHolder.appendChild(r.prev); } else { gridView.hidden=true; }
+    if(!r || !r.grid.length){
+      const tr=document.createElement('tr'), td=document.createElement('td');
+      td.className='empty'; td.textContent='このページに文字がありません。';
+      tr.appendChild(td); tbl.appendChild(tr); return;
+    }
+    const LIMIT=200;
+    const rows=r.grid.slice(0,LIMIT);
+    const cols=Math.max(1,...rows.map(x=>x.length));
+    const thead=document.createElement('thead'), hr=document.createElement('tr');
+    const corner=document.createElement('th'); hr.appendChild(corner);
+    for(let c=0;c<cols;c++){ const th=document.createElement('th'); th.textContent=colName(c); hr.appendChild(th); }
+    thead.appendChild(hr); tbl.appendChild(thead);
+    const tb=document.createElement('tbody');
+    rows.forEach((row,i)=>{
+      const tr=document.createElement('tr');
+      const rn=document.createElement('td'); rn.className='rn'; rn.textContent=i+1; tr.appendChild(rn);
+      for(let c=0;c<cols;c++){
+        const td=document.createElement('td');
+        const v=row[c];
+        if(typeof v==='number') td.className='num';
+        td.textContent=(v===undefined||v==='')?'':v;
+        tr.appendChild(td);
+      }
+      tb.appendChild(tr);
+    });
+    tbl.appendChild(tb);
+  }
+
+  function colName(n){ let s=''; n++; while(n>0){ const m=(n-1)%26; s=String.fromCharCode(65+m)+s; n=Math.floor((n-1)/26); } return s; }
+
+  /* ---------- Excel出力 ---------- */
+  function strWidth(v){
+    const s=String(v); let w=0;
+    for(const ch of s) w+= ch.charCodeAt(0)>255 ? 2 : 1;
+    return w;
+  }
+  function sheetFrom(aoa){
+    const clean=aoa.map(r=>r.map(v=>(v===undefined||v==='')?null:v));
+    const ws=XLSX.utils.aoa_to_sheet(clean);
+    const cols=Math.max(0,...aoa.map(r=>r.length));
+    const widths=[];
+    for(let c=0;c<cols;c++){
+      let m=6;
+      for(const r of aoa){ if(r[c]!==undefined && r[c]!=='') m=Math.max(m,strWidth(r[c])); }
+      widths.push({wch:Math.min(m+3,60)});
+    }
+    ws['!cols']=widths;
+    return ws;
+  }
+
+  dl.addEventListener('click',()=>{
+    if(!results.length) return;
+    const o=opts();
+    const wb=XLSX.utils.book_new();
+    if(o.sheetMode==='single'){
+      const aoa=[];
+      results.forEach((r,idx)=>{
+        r.grid.forEach((row,rIdx)=>{
+          // 2ページ目以降は重複する見出し行を省いて連結
+          if(idx>0 && r.isInventory && rIdx===0) return;
+          aoa.push(row.slice());
+        });
+      });
+      XLSX.utils.book_append_sheet(wb,sheetFrom(aoa),'棚卸データ');
+    } else {
+      results.forEach(r=>{
+        XLSX.utils.book_append_sheet(wb,sheetFrom(r.grid.length?r.grid:[['']]),'Page'+r.no);
+      });
+    }
+    XLSX.writeFile(wb,(pdfName||'棚卸指示リスト')+'.xlsx');
+    setStatus('Excelファイルをダウンロードしました。');
+  });
+
+  /* ---------- 設定変更で即時更新 ---------- */
+  const outs={gap:$('gapV'),colTol:$('colTolV'),yTol:$('yTolV')};
+  Object.keys(outs).forEach(k=>{
+    ctl[k].addEventListener('input',()=>{ outs[k].textContent=ctl[k].value; });
+  });
+  let timer=null;
+  Object.values(ctl).forEach(el=>{
+    el.addEventListener('input',()=>{ clearTimeout(timer); timer=setTimeout(rebuild,120); });
+    el.addEventListener('change',()=>{ clearTimeout(timer); timer=setTimeout(rebuild,0); });
+  });
+})();
+</script>
+</body>
+</html>
