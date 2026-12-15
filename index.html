@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PDF → Excel 変換  Ver1.15</title>
+<title>PDF → Excel 変換 Ver4.4</title>
 <style>
   :root{
     --bg:#eef2ee; --surface:#ffffff; --ink:#1c2420; --sub:#5d6b63; --line:#cfd9d1;
@@ -80,7 +80,7 @@
 <body>
 <div class="wrap">
   <h1>PDF → Excel 変換</h1>
-  <p class="lead">PDF内の文字やスキャン画像から、横罫線と列位置を自動判別して行・列がズレずに .xlsx へ変換します。商品コードおよびケース・ボール・バラの切り出し枠（赤線）を左方向へ調整し、文字欠け・誤読を防止します。</p>
+  <p class="lead">PDF内の文字やスキャン画像から、横罫線と列位置を自動判別して行・列がズレずに .xlsx へ変換します。商品コード・ケース枠のミリ単位調整と、青線から約3mm上の数字中心基準による判別に対応しています。</p>
 
   <div class="panel">
     <div id="drop" class="drop" tabindex="0" role="button" aria-label="PDFまたは画像ファイルを選択">
@@ -107,7 +107,7 @@
         <label class="check"><input id="targetOnly" type="checkbox" checked><span><b>指定5項目のみ抽出(棚卸リスト用)</b><small>「ロケーション」「商品コード」「ロケーション在庫数(ケース・ボール・バラ)」の5列だけを抽出します。</small></span></label>
       </div>
       <div class="opt">
-        <label class="check"><input id="removeHandwriting" type="checkbox" checked><span><b>手書き邪魔考慮＋フォント傾向把握＆上下検証後にExcel化</b><small>「13→3」「22→72」「27→1」などの誤変化を事前形状傾向と上下行参照で抑えてからExcel化します。</small></span></label>
+        <label class="check"><input id="removeHandwriting" type="checkbox" checked><span><b>手書き邪魔考慮＋フォント傾向把握＆上下検証後にExcel化</b><small>青線から約3mm上の数字中心基準・事前形状傾向・上下行参照で誤変化を抑えてからExcel化します。</small></span></label>
       </div>
       <div class="opt">
         <label class="check"><input id="fixCode7" type="checkbox" checked><span><b>商品コード(7桁)の桁数チェック再読込＆上下参照補正</b><small>7桁以外のコードは再OCRし、上下行の桁・先頭傾向も参考に7桁へ補正します。</small></span></label>
@@ -197,8 +197,8 @@
   <footer>
     使い方のヒント
     <ul>
-      <li>プレビューの赤い枠線を確認し、商品コードやケース・ボール・バラの数字が赤線にかかっていないかチェックできます。</li>
-      <li>事前計測で印字数字の高さ・幅・縦横比の傾向を把握し、手書きの丸印や走り線による「13→3」「22→72」「27→1」などの誤変化を抑えてからExcel化します。</li>
+      <li>商品コード列の右ラインを約2mm左へ、ケース列の左ラインを約2mm左・右ラインを約3mm左へ調整しています。</li>
+      <li>青線（横罫線）から約3mm上に数字の中心がある前提で文字成分を保護・照合し、誤読や欠損を抑えてからExcel化します。</li>
     </ul>
   </footer>
 </div>
@@ -516,14 +516,17 @@ const GridCore=(function(){
     return { estDigits, hasNarrowLeading, digitCount: digitComps.length };
   }
 
-  function stripHandwriting(patch, cw, ch, th, style=null, gentleMode=false){
+  /* 青線から約3mm上に数字中心がある前提を反映した手書き除去 */
+  function stripHandwriting(patch, cw, ch, th, style=null, gentleMode=false, expectedCenterY=null){
     const out = patch.slice();
     const comps = findComponents(patch, cw, ch, th);
     if(!comps.length) return {patch: out, hadCircle: false, looksLikeTwo: false};
 
     const refH = (style && style.medH) ? style.medH : (ch * 0.50);
     const refRatio = (style && style.medRatio) ? style.medRatio : 0.65;
-    const midY = ch * 0.5;
+    const centerY = (typeof expectedCenterY === 'number' && !isNaN(expectedCenterY))
+      ? Math.max(2, Math.min(ch - 3, expectedCenterY))
+      : (ch * 0.5);
     const removeIds = new Set();
     let hadCircle = false;
     let looksLikeTwo = false;
@@ -535,9 +538,11 @@ const GridCore=(function(){
     for(const c of comps){
       if(c.area <= 2){ removeIds.add(c.id); continue; }
 
+      // 青線から約3mm上の推定数字中心付近にある印字数字成分は優先保護
+      const nearExpectedCenter = Math.abs(c.cy - centerY) <= Math.max(refH * 0.52, ch * 0.28);
       const nearDigitRatio = Math.abs(c.aspect - refRatio) <= 0.50;
-      if(c.bh >= refH * 0.45 && c.bh <= refH * 1.32 && c.bw <= cw * 0.58 && (nearDigitRatio || c.aspect >= 0.25)){
-        if(c.aspect >= 0.50 && c.maxY >= ch * 0.65) looksLikeTwo = true;
+      if(nearExpectedCenter && c.bh >= refH * 0.42 && c.bh <= refH * 1.35 && c.bw <= cw * 0.60 && (nearDigitRatio || c.aspect >= 0.22)){
+        if(c.aspect >= 0.50 && c.maxY >= centerY) looksLikeTwo = true;
         continue;
       }
 
@@ -549,13 +554,16 @@ const GridCore=(function(){
         continue;
       }
 
+      // 推定数字中心から大きく外れた横走り線・ノイズを除去
+      const yDistFromCenter = Math.abs(c.cy - centerY);
+      const isFarFromCenter = yDistFromCenter > Math.max(refH * 0.85, ch * 0.36);
       if(!gentleMode){
         const isHorizScribble = (c.aspect >= 6.2 && c.bh <= Math.max(5, refH * 0.30));
-        const yOffset = Math.abs(c.cy - midY);
-        const isOffCenterNoise = (yOffset > ch * 0.34) && (c.bh < refH * 0.50);
-        if(isHorizScribble || isOffCenterNoise){
+        if(isHorizScribble || (isFarFromCenter && c.bh < refH * 0.55)){
           removeIds.add(c.id);
         }
+      } else if(isFarFromCenter && c.bh < refH * 0.35){
+        removeIds.add(c.id);
       }
     }
 
@@ -563,9 +571,9 @@ const GridCore=(function(){
       if(removeIds.has(c.id)) continue;
       if(c.bw >= cw * 0.64 && c.bh >= minCircleH * 0.96){
         hadCircle = true;
-        const coreRatioY = gentleMode ? 0.85 : 0.68;
-        const coreY0 = Math.max(0, Math.round(midY - refH * coreRatioY));
-        const coreY1 = Math.min(ch - 1, Math.round(midY + refH * coreRatioY));
+        const coreHalfH = refH * (gentleMode ? 0.85 : 0.68);
+        const coreY0 = Math.max(0, Math.round(centerY - coreHalfH));
+        const coreY1 = Math.min(ch - 1, Math.round(centerY + coreHalfH));
         const marginX = gentleMode ? Math.max(2, Math.round(cw * 0.02)) : Math.max(3, Math.round(cw * 0.06));
         for(const p of c.pixels){
           const px = p % cw, py = (p / cw) | 0;
@@ -734,7 +742,7 @@ const GridCore=(function(){
         patch[y*cw+x]=gray[(y0+y)*w+x0+x];
       }
     }
-    return {patch,cw,ch};
+    return {patch,cw,ch,y0};
   }
 
   function buildCanvasFromWorkPatch(work,cw,ch,scaleBoost=1.0,pad=18){
@@ -757,7 +765,7 @@ const GridCore=(function(){
     return out;
   }
 
-  function makeCell(gray,w,r,th,cleanHandwriting=false,style=null,gentleMode=false,scaleBoost=1.0,pad=18){
+  function makeCell(gray,w,r,th,cleanHandwriting=false,style=null,gentleMode=false,scaleBoost=1.0,pad=18,expectedCenterYGlobal=null){
     let x0=r.x0,x1=r.x1,y0=r.y0,y1=r.y1;
     const dk=(x,y)=>gray[y*w+x]<=th;
     for(let k=0;k<6 && y1-y0>8;k++){ let c=0; for(let x=x0;x<=x1;x++) if(dk(x,y0)) c++; if(c>0.4*(x1-x0+1)) y0++; else break; }
@@ -766,11 +774,12 @@ const GridCore=(function(){
     if(!ex) return null;
 
     const shapeInfo=GridCore.analyzeCellShapes(ex.patch,ex.cw,ex.ch,th,style);
+    const localCenterY = (typeof expectedCenterYGlobal === 'number') ? (expectedCenterYGlobal - ex.y0) : null;
     let hadCircle=false;
     let looksLikeTwo=false;
     let work=ex.patch;
     if(cleanHandwriting){
-      const res=GridCore.stripHandwriting(ex.patch,ex.cw,ex.ch,th,style,gentleMode);
+      const res=GridCore.stripHandwriting(ex.patch,ex.cw,ex.ch,th,style,gentleMode,localCenterY);
       work=res.patch;
       hadCircle=res.hadCircle;
       looksLikeTwo=res.looksLikeTwo;
@@ -965,18 +974,26 @@ const GridCore=(function(){
     const hLines=GridCore.detectHorizontalLines(bin,w,h);
     if(hLines.length<3) return null;
 
-    // 商品コード(両側を少し左へ)および在庫ケース・ボール・バラ(少し左へ)の枠位置を調整
+    // A4基準(210mm x 297mm)のミリ換算係数
+    const mmW = w / 210.0;
+    const mmH = h / 297.0;
+    const shift2mmX = 2.0 * mmW;
+    const shift3mmX = 3.0 * mmW;
+    const offset3mmY = 3.0 * mmH;
+
+    // 商品コード: 右ラインを2mm左へ
+    // ケース列: 左ラインを2mm左へ、右ラインを3mm左へ
     let colDefs=[
       {key:'loc',     name:'ロケーション', x0:w*0.015, x1:w*0.095, isDigit:false, target:true},
       {key:'shelf',   name:'棚区分',       x0:w*0.095, x1:w*0.116, isDigit:false, target:false},
-      {key:'code',    name:'商品コード',   x0:w*0.116, x1:w*0.180, isDigit:true,  target:true},
-      {key:'name',    name:'商品名称',     x0:w*0.180, x1:w*0.425, isDigit:false, target:false},
+      {key:'code',    name:'商品コード',   x0:w*0.116, x1:Math.max(w*0.10, w*0.180 - shift2mmX), isDigit:true,  target:true},
+      {key:'name',    name:'商品名称',     x0:Math.max(w*0.10, w*0.180 - shift2mmX), x1:w*0.425, isDigit:false, target:false},
       {key:'spec',    name:'規格',         x0:w*0.425, x1:w*0.515, isDigit:false, target:false},
       {key:'inCase',  name:'入数ケース',   x0:w*0.520, x1:w*0.553, isDigit:true,  target:false},
-      {key:'inBall',  name:'入数ボール',   x0:w*0.553, x1:w*0.578, isDigit:true,  target:false},
-      {key:'stkCase', name:'在庫ケース',   x0:w*0.578, x1:w*0.625, isDigit:true,  target:true},
-      {key:'stkBall', name:'在庫ボール',   x0:w*0.625, x1:w*0.672, isDigit:true,  target:true},
-      {key:'stkBara', name:'在庫バラ',     x0:w*0.672, x1:w*0.718, isDigit:true,  target:true},
+      {key:'inBall',  name:'入数ボール',   x0:w*0.553, x1:Math.max(w*0.50, (w*0.578) - shift2mmX), isDigit:true,  target:false},
+      {key:'stkCase', name:'在庫ケース',   x0:Math.max(w*0.50, (w*0.578) - shift2mmX), x1:Math.max(w*0.52, (w*0.625) - shift3mmX), isDigit:true,  target:true},
+      {key:'stkBall', name:'在庫ボール',   x0:Math.max(w*0.52, (w*0.625) - shift3mmX), x1:Math.max(w*0.55, (w*0.672) - shift3mmX), isDigit:true,  target:true},
+      {key:'stkBara', name:'在庫バラ',     x0:Math.max(w*0.55, (w*0.672) - shift3mmX), x1:w*0.718, isDigit:true,  target:true},
       {key:'actCase', name:'実績ケース',   x0:w*0.718, x1:w*0.770, isDigit:true,  target:false},
       {key:'actBall', name:'実績ボール',   x0:w*0.770, x1:w*0.820, isDigit:true,  target:false},
       {key:'actBara', name:'実績バラ',     x0:w*0.820, x1:w*0.868, isDigit:true,  target:false},
@@ -1009,7 +1026,7 @@ const GridCore=(function(){
         }
         if(/商品コード/.test(txt)){
           colDefs[2].x0 = Math.max(w*0.105, realX0 - 12);
-          colDefs[2].x1 = Math.min(w*0.205, realX1 - 2);
+          colDefs[2].x1 = Math.max(colDefs[2].x0 + 12, Math.min(w*0.205, realX1 - 2) - shift2mmX);
           foundHeader=true;
         }
       }
@@ -1021,12 +1038,16 @@ const GridCore=(function(){
       }
     }
 
+    // 青線（横罫線）を基準に行を構築し、各行の下側青線から約3mm上を推定数字中心(expectedCenterY)とする
     const rows=[];
     for(let i=dataStartLineIdx; i<hLines.length-1; i++){
-      const y0=Math.round(hLines[i].c + Math.ceil(hLines[i].t/2) + 1);
-      const y1=Math.round(hLines[i+1].c - Math.ceil(hLines[i+1].t/2) - 1);
+      const topLine=hLines[i];
+      const botLine=hLines[i+1];
+      const y0=Math.round(topLine.c + Math.ceil(topLine.t/2) + 1);
+      const y1=Math.round(botLine.c - Math.ceil(botLine.t/2) - 1);
       if(y1-y0 >= Math.max(12, h*0.015)){
-        rows.push({y0,y1});
+        const expectedCenterY = botLine.c - offset3mmY;
+        rows.push({y0, y1, expectedCenterY});
       }
     }
     if(!rows.length) return null;
@@ -1045,7 +1066,8 @@ const GridCore=(function(){
           x0:Math.max(0,Math.round(colDefs[j].x0)),
           x1:Math.min(w-1,Math.round(colDefs[j].x1)),
           y0:Math.max(0,rows[i].y0),
-          y1:Math.min(h-1,rows[i].y1)
+          y1:Math.min(h-1,rows[i].y1),
+          expectedCenterY:rows[i].expectedCenterY
         };
         rects[i].push(r);
 
@@ -1076,7 +1098,7 @@ const GridCore=(function(){
     for(const w0 of pool) await setPsm(w0,7);
     const textTasks=tasks.filter(t=>!colDefs[t.j].isDigit);
     await runPool(pool,textTasks,async(wk,t)=>{
-      const obj=makeCell(gray,w,rects[t.i][t.j],th,false,null,false,1.0,18);
+      const obj=makeCell(gray,w,rects[t.i][t.j],th,false,null,false,1.0,18,rects[t.i][t.j].expectedCenterY);
       if(!obj) return;
       const res=await wk.recognize(obj.cv);
       let val=tidy(res.data.text);
@@ -1105,10 +1127,19 @@ const GridCore=(function(){
         x0:rects[t.i][t.j].x0+padX,
         x1:rects[t.i][t.j].x1-padX,
         y0:rects[t.i][t.j].y0+padY,
-        y1:rects[t.i][t.j].y1-padY
+        y1:rects[t.i][t.j].y1-padY,
+        expectedCenterY:rects[t.i][t.j].expectedCenterY
       };
 
-      const obj=makeCell(gray,w,subR,th, fl.removeHandwriting && isStock, activeStyle, isBallOrBara, 1.0, 18);
+      const obj=makeCell(
+        gray,w,subR,th,
+        fl.removeHandwriting && isStock,
+        activeStyle,
+        isBallOrBara,
+        1.0,
+        18,
+        subR.expectedCenterY
+      );
       if(!obj) return;
       const res=await wk.recognize(obj.cv);
       const val=tidyDigits(res.data.text);
@@ -1135,7 +1166,7 @@ const GridCore=(function(){
 
     if(compareTasks.length){
       await runPool(digitPool,compareTasks,async(wk,item)=>{
-        const rawObj=makeCell(gray,w,item.subR,th,false,null,false,1.15,24);
+        const rawObj=makeCell(gray,w,item.subR,th,false,null,false,1.15,24,item.subR.expectedCenterY);
         let rawVal='';
         if(rawObj){
           const rRes=await wk.recognize(rawObj.cv);
@@ -1145,7 +1176,7 @@ const GridCore=(function(){
         cells[item.t.i][item.t.j]=chooseBestDigit(
           item.cleanedVal, rawVal, item.hadCircle, item.looksLikeTwo, item.shapeInfo, item.isBallOrBara
         );
-      },(d,n)=>{ if(id===runId) setStatus(label+': 手書き邪魔考慮・元画像照合中... '+d+' / '+n); },id);
+      },(d,n)=>{ if(id===runId) setStatus(label+': 青線3mm上基準・元画像照合中... '+d+' / '+n); },id);
     }
 
     const codeColIdx=colDefs.findIndex(c=>c.key==='code');
@@ -1155,9 +1186,10 @@ const GridCore=(function(){
           x0:Math.max(0, rt.subR.x0-5),
           x1:Math.min(w-1, rt.subR.x1+3),
           y0:rt.subR.y0,
-          y1:rt.subR.y1
+          y1:rt.subR.y1,
+          expectedCenterY:rt.subR.expectedCenterY
         };
-        const obj2=makeCell(gray,w,wideR,Math.min(230,th+15),false,null,false,1.25,26);
+        const obj2=makeCell(gray,w,wideR,Math.min(230,th+15),false,null,false,1.25,26,wideR.expectedCenterY);
         if(obj2){
           const res2=await wk.recognize(obj2.cv);
           const v2=tidyDigits(res2.data.text);
@@ -1357,7 +1389,7 @@ const GridCore=(function(){
         setStatus('文字を認識できませんでした。画像が不鮮明な可能性があります。','warn');
         return;
       }
-      if(ocrPages>0) note=' (赤線位置調整＆上下検証後に '+gridPages+' ページExcel化データを確定)';
+      if(ocrPages>0) note=' (赤線ミリ調整＆青線3mm上基準で '+gridPages+' ページExcel化データを確定)';
       current=0;
       rebuild();
     }catch(err){
