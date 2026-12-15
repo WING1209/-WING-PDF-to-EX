@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PDF → Excel 変換 Ver1.2</title>
+<title>PDF → Excel 変換VER 1.3</title>
 <style>
   :root{
     --bg:#eef2ee; --surface:#ffffff; --ink:#1c2420; --sub:#5d6b63; --line:#cfd9d1;
@@ -80,7 +80,7 @@
 <body>
 <div class="wrap">
   <h1>PDF → Excel 変換</h1>
-  <p class="lead">PDF内の文字やスキャン画像から、横罫線と列位置を自動判別して行・列がズレずに .xlsx へ変換します。帳票の文字サイズ基準を事前計測し、「1」などの数字を守りながら手書き丸印を除去します。</p>
+  <p class="lead">PDF内の文字やスキャン画像から、横罫線と列位置を自動判別して行・列がズレずに .xlsx へ変換します。手書き「〇」の「1」誤認抑制と「7」の消去防止を強化したハイブリッド判定に対応しています。</p>
 
   <div class="panel">
     <div id="drop" class="drop" tabindex="0" role="button" aria-label="PDFまたは画像ファイルを選択">
@@ -107,7 +107,7 @@
         <label class="check"><input id="targetOnly" type="checkbox" checked><span><b>指定5項目のみ抽出(棚卸リスト用)</b><small>「ロケーション」「商品コード」「ロケーション在庫数(ケース・ボール・バラ)」の5列だけを抽出します。</small></span></label>
       </div>
       <div class="opt">
-        <label class="check"><input id="removeHandwriting" type="checkbox" checked><span><b>手書きの丸印を除去(「1」の欠落防止あり)</b><small>印字数字の大きさを基準に丸印だけを消去し、細い「1」や二桁の「10」「12」などを保護します。</small></span></label>
+        <label class="check"><input id="removeHandwriting" type="checkbox" checked><span><b>手書き丸印除去＋「7」保護＆「〇→1」誤認抑制</b><small>丸印由来の余分な「1」を抑えつつ、「7」が消えた場合は元画像から復元するハイブリッド判定を行います。</small></span></label>
       </div>
       <div class="opt">
         <label class="t" for="calibPages">文字の作り(サイズ基準)の計測範囲</label>
@@ -194,8 +194,8 @@
   <footer>
     使い方のヒント
     <ul>
-      <li>「1」が消える現象を防ぐため、縦に細い成分（幅が狭く高さが数字サイズの成分）は「1」として保護し、大きく丸く囲む線だけを除去します。</li>
-      <li>「文字の作り(サイズ基準)の計測範囲」で先頭数ページから基準を測ってから処理することで、ページごとのブレを抑えます。</li>
+      <li>「7」は斜め・横線の組み合わせで消えやすいため、印字数字サイズの成分は保護し、消去後に空白や欠損が疑われる場合は元画像版と突き合わせて「7」を含む数値を復元します。</li>
+      <li>手書き「〇」の弧が「1」として混入する現象を抑えるため、丸印検出セルでは余分な「1」の混入を抑制するハイブリッド判定を行います。</li>
     </ul>
   </footer>
 </div>
@@ -398,7 +398,6 @@ const GridCore=(function(){
     return {rows:keep,cols:cols.filter(c=>c.x1-c.x0>=4),medH:medH};
   }
 
-  /* 連結成分抽出ヘルパー */
   function findComponents(patch, cw, ch, th){
     const dark = new Uint8Array(cw * ch);
     for(let i=0;i<cw*ch;i++) dark[i] = patch[i] <= th ? 1 : 0;
@@ -465,16 +464,12 @@ const GridCore=(function(){
     return comps;
   }
 
-  /* =====================================================================
-     ★複数セルから「印字数字の作り(標準高さ・幅)」を事前計測する
-     ===================================================================== */
   function measureDigitStyle(samples){
     const heights = [];
     const widths = [];
     for(const s of samples){
       const comps = findComponents(s.patch, s.cw, s.ch, s.th);
       for(const c of comps){
-        // セル高さの 25%〜70% で、幅が過度すぎない独立文字を印字数字の候補として収集
         if(c.bh >= s.ch * 0.25 && c.bh <= s.ch * 0.72 && c.bw <= s.cw * 0.45 && c.area >= 8){
           heights.push(c.bh);
           widths.push(c.bw);
@@ -489,63 +484,58 @@ const GridCore=(function(){
     };
   }
 
-  /* =====================================================================
-     ★「1」を保護しつつ手書き丸印・書き込みを除去する
-     ===================================================================== */
+  /* 手書き丸印除去(「7」と「1」の保護強化＋丸印検出フラグ返却) */
   function stripHandwriting(patch, cw, ch, th, style=null){
     const out = patch.slice();
     const comps = findComponents(patch, cw, ch, th);
-    if(!comps.length) return out;
+    if(!comps.length) return {patch: out, hadCircle: false};
 
     const refH = (style && style.medH) ? style.medH : (ch * 0.50);
     const refW = (style && style.medW) ? style.medW : (cw * 0.16);
     const midY = ch * 0.5;
     const removeIds = new Set();
+    let hadCircle = false;
 
     for(const c of comps){
-      // 1. 極小点ノイズは除去
       if(c.area <= 2){ removeIds.add(c.id); continue; }
 
-      // 2. 「1」の保護判定:
-      // 細長い縦棒(幅が基準文字幅の 0.85倍以下、高さが基準高さの 0.55〜1.25倍)は「1」として絶対保護
-      const isLikelyOne = (c.bw <= Math.max(8, refW * 0.85)) &&
-                          (c.bh >= refH * 0.55 && c.bh <= refH * 1.25) &&
-                          (c.bh > c.bw * 1.3);
-      if(isLikelyOne) continue;
+      // 「7」や「1」など印字数字の高さ帯にある成分は保護
+      const isDigitSize = (c.bh >= refH * 0.52 && c.bh <= refH * 1.25) && (c.bw <= cw * 0.48);
+      if(isDigitSize) continue;
 
-      // 3. 大きな手書き丸印・囲み枠判定
-      // 印字数字の高さ(refH)より大きく、かつ外周密度が高い(輪っか状)ものを丸印とみなす
-      const isCircleLoop = (c.bh >= Math.max(ch * 0.66, refH * 1.28) || c.bw >= cw * 0.65) &&
-                           c.borderRatio >= 0.42;
+      // 大きな丸印・囲み枠判定
+      const isCircleLoop = (c.bh >= Math.max(ch * 0.68, refH * 1.32) || c.bw >= cw * 0.68) &&
+                           c.borderRatio >= 0.44;
+      if(isCircleLoop){
+        hadCircle = true;
+        removeIds.add(c.id);
+        continue;
+      }
 
-      // 4. 水平方向の長い走り書き・下線(縦に薄い横線)
+      // 水平方向の長い下線・ノイズ線(「7」の横棒より明らかに横長で細いものだけ)
       const aspect = c.bw / Math.max(1, c.bh);
-      const isHorizScribble = (aspect >= 4.5 && c.bh <= Math.max(8, refH * 0.45));
+      const isHorizScribble = (aspect >= 5.5 && c.bh <= Math.max(6, refH * 0.35));
 
-      // 5. 上下に大きく外れた小さなゴミ
+      // 上下に大きく外れた小さなゴミ
       const yOffset = Math.abs(c.cy - midY);
-      const isOffCenterNoise = (yOffset > ch * 0.30) && (c.bh < refH * 0.65) && !isLikelyOne;
+      const isOffCenterNoise = (yOffset > ch * 0.32) && (c.bh < refH * 0.55);
 
-      if(isCircleLoop || isHorizScribble || isOffCenterNoise){
+      if(isHorizScribble || isOffCenterNoise){
         removeIds.add(c.id);
       }
     }
 
-    // 6. 丸印と数字が1つの大きな塊に繋がってしまった場合:
-    // 印字数字の高さ帯(中心付近)にある「1」や数字の芯を守りつつ、外周の丸印輪郭だけを削る
+    // 丸印と数字が繋がった大きな塊の外周削り
     for(const c of comps){
       if(removeIds.has(c.id)) continue;
-      if(c.bw >= cw * 0.52 && c.bh >= Math.max(ch * 0.62, refH * 1.22)){
-        // 印字数字が位置する上下コア領域(中心から ±refH*0.62 以内)
-        const coreY0 = Math.max(0, Math.round(midY - refH * 0.62));
-        const coreY1 = Math.min(ch - 1, Math.round(midY + refH * 0.62));
-        // 左端〜右端の極端な外周(丸印の左壁・右壁)だけを消す
+      if(c.bw >= cw * 0.55 && c.bh >= Math.max(ch * 0.64, refH * 1.25)){
+        hadCircle = true;
+        const coreY0 = Math.max(0, Math.round(midY - refH * 0.65));
+        const coreY1 = Math.min(ch - 1, Math.round(midY + refH * 0.65));
         const marginX = Math.max(3, Math.round(cw * 0.06));
         for(const p of c.pixels){
           const px = p % cw, py = (p / cw) | 0;
-          const outsideY = (py < coreY0 || py > coreY1);
-          const extremeEdgeX = (px < marginX || px > cw - 1 - marginX);
-          if(outsideY || extremeEdgeX){
+          if(py < coreY0 || py > coreY1 || px < marginX || px > cw - 1 - marginX){
             out[p] = 255;
           }
         }
@@ -558,7 +548,7 @@ const GridCore=(function(){
       }
     }
 
-    return out;
+    return {patch: out, hadCircle};
   }
 
   return {
@@ -585,7 +575,7 @@ const GridCore=(function(){
   let pdfName='', pages=[];
   let results=[];
   let current=0;
-  let sharedDigitStyle=null; // 先頭数ページから計測した印字数字の基準サイズ
+  let sharedDigitStyle=null;
 
   if(!window.pdfjsLib || !window.XLSX){
     setStatus('ライブラリの読み込みに失敗しました。ネットワーク接続を確認して再読み込みしてください。','err');
@@ -712,12 +702,7 @@ const GridCore=(function(){
     return {patch,cw,ch};
   }
 
-  function makeCellFromPatch(patch,cw,ch,th,cleanHandwriting=false,style=null){
-    let work=patch;
-    if(cleanHandwriting){
-      work=GridCore.stripHandwriting(patch,cw,ch,th,style);
-    }
-
+  function buildCanvasFromWorkPatch(work,cw,ch){
     const small=document.createElement('canvas'); small.width=cw; small.height=ch;
     const sctx=small.getContext('2d'); const im=sctx.createImageData(cw,ch); const d=im.data;
     for(let i=0;i<cw*ch;i++){
@@ -744,7 +729,45 @@ const GridCore=(function(){
     for(let k=0;k<6 && y1-y0>8;k++){ let c=0; for(let x=x0;x<=x1;x++) if(dk(x,y1)) c++; if(c>0.4*(x1-x0+1)) y1--; else break; }
     const ex=extractPatch(gray,w,{x0,x1,y0,y1});
     if(!ex) return null;
-    return makeCellFromPatch(ex.patch,ex.cw,ex.ch,th,cleanHandwriting,style);
+
+    let hadCircle=false;
+    let work=ex.patch;
+    if(cleanHandwriting){
+      const res=GridCore.stripHandwriting(ex.patch,ex.cw,ex.ch,th,style);
+      work=res.patch;
+      hadCircle=res.hadCircle;
+    }
+    const cv=buildCanvasFromWorkPatch(work,ex.cw,ex.ch);
+    return {cv, hadCircle, rawPatch:ex.patch, cw:ex.cw, ch:ex.ch};
+  }
+
+  /* ハイブリッド判定: 丸印由来の余分な「1」抑制＆「7」の消去復元 */
+  function chooseBestDigit(cleanedVal, rawVal, hadCircle){
+    const c = (cleanedVal || '').trim();
+    const r = (rawVal || '').trim();
+
+    if(!c && !r) return '';
+    if(!c) return r;
+    if(!r) return c;
+
+    // 元画像に「7」が含まれ、消去版で「7」が消えた・短くなった場合は元画像を優先
+    if(/7/.test(r) && !/7/.test(c)){
+      return r;
+    }
+
+    // 丸印があったセルで、消去版が「1」だけになった場合、元画像に1〜2桁の数字があれば再確認
+    if(hadCircle && c === '1' && r.length >= 2 && r.length <= 3){
+      // 例: 元画像が「10」で丸印の弧が「1」になったケースは消去版「1」より元画像の「10」に近いが、
+      // 「0」が丸印から誤認されたケースもあるため、元画像が「17」「7」等なら元画像を優先
+      if(/7/.test(r)) return r;
+    }
+
+    // 丸印があったセルで、消去版の桁数が元画像より増えている(丸印の一部が1として残った)場合は元画像側も考慮
+    if(hadCircle && c.length > r.length && r.length >= 1){
+      return r;
+    }
+
+    return c;
   }
 
   function drawGuidePreview(gray,w,h,hLines,colBounds,yTop,yBot){
@@ -772,7 +795,6 @@ const GridCore=(function(){
     return c;
   }
 
-  /* ---------- ★棚卸指示リスト専用(文字基準事前計測＋「1」保護＋手書き除去) OCR ---------- */
   async function inventoryGridOcr(cv,lang,label,id,fl,pageNo){
     const w=cv.width, h=cv.height;
     setStatus(label+': 傾き補正と薄い横罫線を検出中...');
@@ -814,12 +836,12 @@ const GridCore=(function(){
 
     const topBandY0=Math.max(0, Math.round(hLines[0].c - h*0.035));
     const topBandY1=Math.min(h-1, Math.round(hLines[1].c + 2));
-    const hdrCv=makeCell(gray,w,{x0:0,x1:w-1,y0:topBandY0,y1:topBandY1},200,false,null);
+    const hdrObj=makeCell(gray,w,{x0:0,x1:w-1,y0:topBandY0,y1:topBandY1},200,false,null);
     let dataStartLineIdx=0;
-    if(hdrCv){
+    if(hdrObj){
       await setPsm(wk0,6);
-      const hRes=await wk0.recognize(hdrCv);
-      hdrCv.width=hdrCv.height=0;
+      const hRes=await wk0.recognize(hdrObj.cv);
+      hdrObj.cv.width=hdrObj.cv.height=0;
       const kScale=Math.max(1.2,Math.min(2.8,52/(topBandY1-topBandY0+1)));
       const pad=18;
       let shiftX=0, foundHeader=false;
@@ -889,7 +911,6 @@ const GridCore=(function(){
       }
     }
 
-    // 印字数字の作り(サイズ基準)を事前計測
     const pageStyle=GridCore.measureDigitStyle(digitSamples);
     const calibLimit = fl.calibPages==='all' ? Infinity : parseInt(fl.calibPages,10);
     if(!sharedDigitStyle && pageNo <= calibLimit && pageStyle.medH){
@@ -901,54 +922,55 @@ const GridCore=(function(){
     for(const w0 of pool) await setPsm(w0,7);
     const textTasks=tasks.filter(t=>!colDefs[t.j].isDigit);
     await runPool(pool,textTasks,async(wk,t)=>{
-      const c=makeCell(gray,w,rects[t.i][t.j],th,false,null);
-      if(!c) return;
-      const res=await wk.recognize(c);
+      const obj=makeCell(gray,w,rects[t.i][t.j],th,false,null);
+      if(!obj) return;
+      const res=await wk.recognize(obj.cv);
       let val=tidy(res.data.text);
       if(colDefs[t.j].key==='loc' && val){
         val=val.replace(/^[Il|]/,'1').replace(/\s+/g,'').toUpperCase();
       }
       cells[t.i][t.j]=val;
-      c.width=c.height=0;
+      obj.cv.width=obj.cv.height=0;
     },(d,n)=>{ if(id===runId) setStatus(label+': 文字項目を読み取り中... '+d+' / '+n); },id);
     if(id!==runId) return null;
 
-    // 2. 数字項目(「1」保護＋手書き丸印除去＋空白フォールバック)
+    // 2. 数字項目(ハイブリッド判定: 丸印除去版と元画像版の突き合わせで「〇→1」と「7消去」を防止)
     const digitTasks=tasks.filter(t=>colDefs[t.j].isDigit);
     await ensureDigitPool();
-    const fallbackTasks=[];
+    const compareTasks=[];
 
     await runPool(digitPool,digitTasks,async(wk,t)=>{
       const r=rects[t.i][t.j];
       const isStock=colDefs[t.j].key.startsWith('stk');
-      // 「1」が端にあっても切れないよう余裕を持たせたトリミング
       const padX=isStock ? Math.round((r.x1-r.x0)*0.05) : 2;
       const padY=isStock ? Math.round((r.y1-r.y0)*0.05) : 1;
       const subR={x0:r.x0+padX, x1:r.x1-padX, y0:r.y0+padY, y1:r.y1-padY};
 
-      const c=makeCell(gray,w,subR,th, fl.removeHandwriting && isStock, activeStyle);
-      if(!c) return;
-      const res=await wk.recognize(c);
-      let v=tidyDigits(res.data.text);
-      c.width=c.height=0;
+      const obj=makeCell(gray,w,subR,th, fl.removeHandwriting && isStock, activeStyle);
+      if(!obj) return;
+      const res=await wk.recognize(obj.cv);
+      const cleanedVal=tidyDigits(res.data.text);
+      obj.cv.width=obj.cv.height=0;
 
-      if(!v && fl.removeHandwriting && isStock){
-        fallbackTasks.push({t, subR});
-        return;
+      if(fl.removeHandwriting && isStock){
+        compareTasks.push({t, subR, cleanedVal, hadCircle:obj.hadCircle});
+      } else {
+        cells[t.i][t.j]=cleanedVal;
       }
-      cells[t.i][t.j]=v;
     },(d,n)=>{ if(id===runId) setStatus(label+': 数値・丸印除去OCR中... '+d+' / '+n); },id);
     if(id!==runId) return null;
 
-    if(fallbackTasks.length){
-      await runPool(digitPool,fallbackTasks,async(wk,fb)=>{
-        const c=makeCell(gray,w,fb.subR,th,false,null);
-        if(!c) return;
-        const res=await wk.recognize(c);
-        const v=tidyDigits(res.data.text);
-        if(v) cells[fb.t.i][fb.t.j]=v;
-        c.width=c.height=0;
-      },(d,n)=>{ if(id===runId) setStatus(label+': 数値再確認中... '+d+' / '+n); },id);
+    if(compareTasks.length){
+      await runPool(digitPool,compareTasks,async(wk,item)=>{
+        const rawObj=makeCell(gray,w,item.subR,th,false,null);
+        let rawVal='';
+        if(rawObj){
+          const rRes=await wk.recognize(rawObj.cv);
+          rawVal=tidyDigits(rRes.data.text);
+          rawObj.cv.width=rawObj.cv.height=0;
+        }
+        cells[item.t.i][item.t.j]=chooseBestDigit(item.cleanedVal, rawVal, item.hadCircle);
+      },(d,n)=>{ if(id===runId) setStatus(label+': 「7」保護・丸印誤認補正中... '+d+' / '+n); },id);
     }
 
     const prev=drawGuidePreview(gray,w,h,hLines,colDefs,rows[0].y0,rows[rows.length-1].y1);
@@ -1004,11 +1026,11 @@ const GridCore=(function(){
     await ensurePool(lang);
     for(const w0 of pool) await setPsm(w0,7);
     await runPool(pool,tasks,async(wk,t)=>{
-      const c=makeCell(gray,w,rects[t.i][t.j],th,fl.removeHandwriting,null);
-      if(!c) return;
-      const res=await wk.recognize(c);
+      const obj=makeCell(gray,w,rects[t.i][t.j],th,fl.removeHandwriting,null);
+      if(!obj) return;
+      const res=await wk.recognize(obj.cv);
       cells[t.i][t.j]=tidy(res.data.text);
-      c.width=c.height=0;
+      obj.cv.width=obj.cv.height=0;
     },(d,n)=>{ if(id===runId) setStatus(label+': マス目を読み取り中... '+d+' / '+n); },id);
 
     const prev=drawGuidePreview(gray,w,h,g.hlines,cc.cols,g.yTop,g.yBot);
@@ -1135,7 +1157,7 @@ const GridCore=(function(){
         setStatus('文字を認識できませんでした。画像が不鮮明な可能性があります。','warn');
         return;
       }
-      if(ocrPages>0) note=' (文字基準計測・手書き除去で '+gridPages+' ページ抽出しました)';
+      if(ocrPages>0) note=' (ハイブリッド補正で '+gridPages+' ページ抽出しました)';
       current=0;
       rebuild();
     }catch(err){
