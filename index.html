@@ -80,7 +80,7 @@
 <body>
 <div class="wrap">
   <h1>PDF → Excel 変換</h1>
-  <p class="lead">PDF内の文字やスキャン画像から、横罫線と列位置を自動判別して行・列がズレずに .xlsx へ変換します。ファイルはブラウザ内だけで処理され、外部に送信されません。</p>
+  <p class="lead">PDF内の文字やスキャン画像から、横罫線と列位置を自動判別して行・列がズレずに .xlsx へ変換します。手書きの丸印や書き込みを除去する機能を搭載しています。ファイルはブラウザ内だけで処理され、外部に送信されません。</p>
 
   <div class="panel">
     <div id="drop" class="drop" tabindex="0" role="button" aria-label="PDFまたは画像ファイルを選択">
@@ -107,6 +107,9 @@
         <label class="check"><input id="targetOnly" type="checkbox" checked><span><b>指定5項目のみ抽出(棚卸リスト用)</b><small>「ロケーション」「商品コード」「ロケーション在庫数(ケース・ボール・バラ)」の5列だけを抽出します。</small></span></label>
       </div>
       <div class="opt">
+        <label class="check"><input id="removeHandwriting" type="checkbox" checked><span><b>手書きの丸印・書き込みを除去して読取</b><small>ケース・ボール・バラなどの数字に重なった手書きの丸印(○)や線を消去し、空白落ちを防ぎます。</small></span></label>
+      </div>
+      <div class="opt">
         <label class="t" for="ocrMode">OCR(画像から文字を読み取り)</label>
         <select id="ocrMode">
           <option value="all" selected>すべてのページを画像化して高精度OCR(推奨)</option>
@@ -125,7 +128,7 @@
         <small>初回は言語データ(十数MB)の読み込みに時間がかかります。</small>
       </div>
       <div class="opt">
-        <label class="check"><input id="digits" type="checkbox" checked><span><b>数字の列は数字だけで再読み取り</b><small>在庫数や商品コードなど数字の列を数字専用で読み直し、手書きの丸印などを除外します。</small></span></label>
+        <label class="check"><input id="digits" type="checkbox" checked><span><b>数字の列は数字だけで再読み取り</b><small>在庫数や商品コードなど数字の列を数字専用で読み直します。</small></span></label>
       </div>
       <div class="opt">
         <label class="check"><input id="outside" type="checkbox"><span><b>表の外側の文字も読み取る</b><small>表の上のタイトルや確認者名なども前後の行に入れます(データだけ欲しい場合はOFF推奨)。</small></span></label>
@@ -182,9 +185,9 @@
   <footer>
     使い方のヒント
     <ul>
-      <li>「棚卸指示リスト専用」モードでは、薄い横罫線を自動検出して行の上下ズレを防ぎ、ヘッダー位置（「ロケーション」「商品コード」「ケース」「ボール」「バラ」）に合わせて列を固定切り出しします。</li>
-      <li>「行・列の分割ライン確認」を開くと、青線（横の行区切り）と赤線（縦の列区切り）がどこに引かれたか視覚的に確認できます。</li>
-      <li>手書きの丸印（○）が数字にかかっている場合でも、数字専用OCRとノイズ除去により数値のみを抽出します。</li>
+      <li>「手書きの丸印・書き込みを除去して読取」がONの場合、ケース・ボール・バラのマス目にある大きな丸印（○）や書き足し線を画像解析で取り除いてから数字認識を行います。</li>
+      <li>手書き線と印字数字が密着していて消去後に空白になった場合でも、自動で元画像から数字を再抽出するフォールバックが働きます。</li>
+      <li>必要に応じて「手書きの丸印・書き込みを除去して読取」のON/OFFを切り替えて再読み込みすると、帳票の筆跡に合わせて調整できます。</li>
     </ul>
   </footer>
 </div>
@@ -193,7 +196,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script>
-/* ===== 罫線・行検出コア ===== */
+/* ===== 罫線・行検出・手書き除去コア ===== */
 const GridCore=(function(){
   'use strict';
 
@@ -214,7 +217,6 @@ const GridCore=(function(){
     return Math.min(225,Math.max(60,th));
   }
 
-  /* 薄い横罫線も拾うための二値化(少し明るめのグレーまで黒として判定) */
   function binarize(gray, boost=18){
     const th=Math.min(242, otsu(gray)+boost);
     const bin=new Uint8Array(gray.length);
@@ -222,7 +224,6 @@ const GridCore=(function(){
     return bin;
   }
 
-  /* 傾き推定 */
   function estimateTilt(bin,w,h){
     const f=Math.max(1,Math.round(w/1400));
     const sw=Math.floor(w/f), sh=Math.floor(h/f);
@@ -254,7 +255,6 @@ const GridCore=(function(){
     return {n:search(PY,PX), m:search(PX,PY)};
   }
 
-  /* 傾き補正 */
   function warp(gray,w,h,m,n){
     const out=new Uint8Array(w*h); out.fill(255);
     const cx=w/2, cy=h/2, det=1-m*n;
@@ -272,7 +272,6 @@ const GridCore=(function(){
     return out;
   }
 
-  /* 水平方向の連続黒画素(かすれた薄線でも繋がるようにgapを広めに許容) */
   function hRuns(bin,w,h,minLen,gap){
     const m=new Uint8Array(w*h);
     for(let y=0;y<h;y++){
@@ -318,10 +317,9 @@ const GridCore=(function(){
     return out;
   }
 
-  /* 横罫線のみを検出(薄く細い横線・部分的な横線にも対応) */
   function detectHorizontalLines(bin,w,h){
-    const gapH=Math.max(4,Math.round(w/350));        // 薄い線の途切れを許容
-    const Lh=Math.max(50,Math.round(0.035*w));        // 部分的な横線も拾う
+    const gapH=Math.max(4,Math.round(w/350));
+    const Lh=Math.max(50,Math.round(0.035*w));
     const hm=hRuns(bin,w,h,Lh,gapH);
     const x0=Math.round(w*0.02), x1=Math.round(w*0.98);
     const rowSum=new Int32Array(h);
@@ -330,14 +328,11 @@ const GridCore=(function(){
       for(let x=x0;x<=x1;x++) s+=hm[r+x];
       rowSum[y]=s;
     }
-    // 全体の横幅の22%以上の長さがあれば横罫線として認識(右側の実績欄の破線等も含む)
     let hl=cluster(rowSum, 0.22*(x1-x0), 3);
-    // ページ最上端・最下端のノイズ除去
     hl=hl.filter(l=>l.c > h*0.03 && l.c < h*0.985);
     return hl.map(c=>({c:c.c,t:c.t,sw:c.sw}));
   }
 
-  /* 従来の格子罫線検出 */
   function detectGrid(bin,w,h){
     const big=Math.max(w,h);
     const gapV=1;
@@ -395,7 +390,140 @@ const GridCore=(function(){
     return {rows:keep,cols:cols.filter(c=>c.x1-c.x0>=4),medH:medH};
   }
 
-  return {otsu,binarize,estimateTilt,warp,hRuns,vRuns,cluster,detectHorizontalLines,detectGrid,buildCells};
+  /* =====================================================================
+     ★手書きの丸印(○)・書き込み除去アルゴリズム(小領域配列用)
+     cw x ch のグレースケール配列(0=黒, 255=白)を受け取り、
+     手書きの丸印やストロークを白(255)に消去した配列を返す。
+     ===================================================================== */
+  function stripHandwriting(patch, cw, ch, th){
+    const out = patch.slice();
+    const dark = new Uint8Array(cw * ch);
+    for(let i=0;i<cw*ch;i++) dark[i] = patch[i] <= th ? 1 : 0;
+
+    // 1. 連結成分(8近傍)を抽出
+    const label = new Int32Array(cw * ch);
+    const comps = [];
+    let nextId = 1;
+
+    for(let y=0;y<ch;y++){
+      for(let x=0;x<cw;x++){
+        const idx = y*cw + x;
+        if(!dark[idx] || label[idx]) continue;
+
+        const cid = nextId++;
+        const stack = [idx];
+        label[idx] = cid;
+        const pixels = [];
+        let minX=x, maxX=x, minY=y, maxY=y;
+
+        while(stack.length){
+          const cur = stack.pop();
+          pixels.push(cur);
+          const cx = cur % cw, cy = (cur / cw) | 0;
+          if(cx < minX) minX = cx;
+          if(cx > maxX) maxX = cx;
+          if(cy < minY) minY = cy;
+          if(cy > maxY) maxY = cy;
+
+          for(let dy=-1;dy<=1;dy++){
+            const ny = cy + dy;
+            if(ny < 0 || ny >= ch) continue;
+            for(let dx=-1;dx<=1;dx++){
+              if(dx===0 && dy===0) continue;
+              const nx = cx + dx;
+              if(nx < 0 || nx >= cw) continue;
+              const nIdx = ny*cw + nx;
+              if(dark[nIdx] && !label[nIdx]){
+                label[nIdx] = cid;
+                stack.push(nIdx);
+              }
+            }
+          }
+        }
+
+        const bw = maxX - minX + 1;
+        const bh = maxY - minY + 1;
+        const area = pixels.length;
+        // 囲み枠の密度(外周近くにどれだけ黒画素があるか = 丸印・枠線判定)
+        let borderHits = 0;
+        for(const p of pixels){
+          const px = p % cw, py = (p / cw) | 0;
+          if(px - minX <= 2 || maxX - px <= 2 || py - minY <= 2 || maxY - py <= 2){
+            borderHits++;
+          }
+        }
+        const borderRatio = area > 0 ? borderHits / area : 0;
+        comps.push({
+          id: cid, pixels, area,
+          minX, maxX, minY, maxY, bw, bh,
+          cx: (minX + maxX) / 2,
+          cy: (minY + maxY) / 2,
+          borderRatio
+        });
+      }
+    }
+
+    if(!comps.length) return out;
+
+    // 印字数字の基準高さ(通常、印字数字は行高さの 35%〜75% 程度)
+    const idealDigitH = ch * 0.55;
+    const midY = ch * 0.5;
+
+    // 2. 手書き丸印・手書きストロークとみなす成分を特定
+    const removeIds = new Set();
+    for(const c of comps){
+      // 非常に小さい点ノイズ(ほこり・かすれ点)
+      if(c.area <= 3) { removeIds.add(c.id); continue; }
+
+      // 大きな丸印・囲み枠:
+      // セル高さの 68% 以上、または幅が広すぎる(数字2〜3桁以上の幅を超える大きなループ)
+      const isLargeLoop = (c.bh >= ch * 0.68 || c.bw >= cw * 0.62) && c.borderRatio >= 0.42;
+
+      // 極端に細長い手書き線(下線・横線・縦の走り書き)
+      const aspect = c.bw / Math.max(1, c.bh);
+      const isStrayLine = (aspect >= 4.2 && c.bh <= ch * 0.25) || (aspect <= 0.22 && c.bw <= cw * 0.25);
+
+      // 印字数字の垂直中心から大きくズレた上/下の書き込み
+      const yOffset = Math.abs(c.cy - midY);
+      const isOffCenter = yOffset > ch * 0.28 && c.bh < idealDigitH * 0.75;
+
+      if(isLargeLoop || isStrayLine || isOffCenter){
+        removeIds.add(c.id);
+      }
+    }
+
+    // 3. もし「数字＋丸印が1つの繋がった成分」になってしまった場合:
+    // 成分のバウンディングボックスがセルの大部分を覆い、かつ内側に空白の穴(丸印の内側)がある場合、
+    // 中心の数字部分だけを残して周囲の丸印の輪郭を削る
+    for(const c of comps){
+      if(removeIds.has(c.id)) continue;
+      if(c.bw >= cw * 0.55 && c.bh >= ch * 0.60){
+        // 中心コア領域(高さ中央55%、横幅中央60%)以外の画素を消去
+        const coreX0 = cw * 0.20, coreX1 = cw * 0.80;
+        const coreY0 = ch * 0.22, coreY1 = ch * 0.78;
+        for(const p of c.pixels){
+          const px = p % cw, py = (p / cw) | 0;
+          if(px < coreX0 || px > coreX1 || py < coreY0 || py > coreY1){
+            out[p] = 255;
+          }
+        }
+      }
+    }
+
+    // 除去対象成分を白塗り
+    for(const c of comps){
+      if(removeIds.has(c.id)){
+        for(const p of c.pixels) out[p] = 255;
+      }
+    }
+
+    return out;
+  }
+
+  return {
+    otsu, binarize, estimateTilt, warp, hRuns, vRuns,
+    cluster, detectHorizontalLines, detectGrid, buildCells, stripHandwriting
+  };
 })();
 </script>
 
@@ -408,7 +536,8 @@ const GridCore=(function(){
   const gridView=$('gridView'), gridHolder=$('gridHolder');
   const ctl={
     mode:$('mode'),gap:$('gap'),colTol:$('colTol'),yTol:$('yTol'),
-    sheetMode:$('sheetMode'),num:$('num'),targetOnly:$('targetOnly')
+    sheetMode:$('sheetMode'),num:$('num'),targetOnly:$('targetOnly'),
+    removeHandwriting:$('removeHandwriting')
   };
 
   let pdfName='', pages=[];
@@ -528,8 +657,8 @@ const GridCore=(function(){
     return cv;
   }
 
-  /* 1マス分の画像を切り出し(上下の横線や枠線を削り、文字だけを残す) */
-  function makeCell(gray,w,r,th){
+  /* 1マス分の画像を切り出し(手書き除去オプション対応) */
+  function makeCell(gray,w,r,th,cleanHandwriting=false){
     let x0=r.x0,x1=r.x1,y0=r.y0,y1=r.y1;
     const dk=(x,y)=>gray[y*w+x]<=th;
     // 上下の薄い横線のかけらを除去
@@ -538,13 +667,21 @@ const GridCore=(function(){
     const cw=x1-x0+1, ch=y1-y0+1;
     if(cw<4||ch<4) return null;
 
-    const small=document.createElement('canvas'); small.width=cw; small.height=ch;
-    const sctx=small.getContext('2d'); const im=sctx.createImageData(cw,ch); const d=im.data;
+    let patch = new Uint8Array(cw*ch);
     for(let y=0;y<ch;y++){
       for(let x=0;x<cw;x++){
-        const v=gray[(y0+y)*w+x0+x], j=(y*cw+x)*4;
-        d[j]=d[j+1]=d[j+2]=v; d[j+3]=255;
+        patch[y*cw+x] = gray[(y0+y)*w+x0+x];
       }
+    }
+    if(cleanHandwriting){
+      patch = GridCore.stripHandwriting(patch, cw, ch, th);
+    }
+
+    const small=document.createElement('canvas'); small.width=cw; small.height=ch;
+    const sctx=small.getContext('2d'); const im=sctx.createImageData(cw,ch); const d=im.data;
+    for(let i=0;i<cw*ch;i++){
+      const v=patch[i], j=i*4;
+      d[j]=d[j+1]=d[j+2]=v; d[j+3]=255;
     }
     sctx.putImageData(im,0,0);
 
@@ -568,7 +705,6 @@ const GridCore=(function(){
     ctx.drawImage(full,0,0,c.width,c.height);
     full.width=full.height=0;
 
-    // 青線: 検出した横罫線
     ctx.lineWidth=1.5;
     ctx.strokeStyle='#1e50e0';
     hLines.forEach(l=>{
@@ -578,7 +714,6 @@ const GridCore=(function(){
       ctx.stroke();
     });
 
-    // 赤線: 固定列の境界
     ctx.lineWidth=1.8;
     ctx.strokeStyle='#e0301e';
     colBounds.forEach(col=>{
@@ -587,14 +722,14 @@ const GridCore=(function(){
     return c;
   }
 
-  /* ---------- ★棚卸指示リスト専用(横罫線＋固定列テンプレート) OCR ---------- */
+  /* ---------- ★棚卸指示リスト専用(横罫線＋固定列テンプレート＋手書き除去) OCR ---------- */
   async function inventoryGridOcr(cv,lang,label,id,fl){
     const w=cv.width, h=cv.height;
     setStatus(label+': 傾き補正と薄い横罫線を検出中...');
     await tick();
 
     let gray=canvasToGray(cv);
-    let bin=GridCore.binarize(gray, 22); // 薄い横罫線を拾うため感度高め
+    let bin=GridCore.binarize(gray, 22);
     const tl=GridCore.estimateTilt(bin,w,h);
     if(Math.abs(tl.m)>0.0003||Math.abs(tl.n)>0.0003){
       gray=GridCore.warp(gray,w,h,tl.m,tl.n);
@@ -602,12 +737,9 @@ const GridCore=(function(){
     }
     if(id!==runId) return null;
 
-    // 1. 横罫線をすべて検出
     const hLines=GridCore.detectHorizontalLines(bin,w,h);
     if(hLines.length<3) return null;
 
-    // 2. ヘッダー帯から列のX座標を自動キャリブレーション(帳票の比率を基準に微調整)
-    // 標準レイアウト比率(画像幅wに対する割合)
     let colDefs=[
       {key:'loc',     name:'ロケーション', x0:w*0.015, x1:w*0.095, isDigit:false, target:true},
       {key:'shelf',   name:'棚区分',       x0:w*0.095, x1:w*0.128, isDigit:false, target:false},
@@ -626,15 +758,13 @@ const GridCore=(function(){
       {key:'fresh',   name:'鮮度',         x0:w*0.910, x1:w*0.985, isDigit:false, target:false}
     ];
 
-    // OCR準備
     setStatus(label+': OCRエンジンを準備中...');
     await ensurePool(lang);
     const wk0=pool[0];
 
-    // ヘッダー行(一番上の横線〜2番目の横線)を読んでX座標のズレを自動補正
     const topBandY0=Math.max(0, Math.round(hLines[0].c - h*0.035));
     const topBandY1=Math.min(h-1, Math.round(hLines[1].c + 2));
-    const hdrCv=makeCell(gray,w,{x0:0,x1:w-1,y0:topBandY0,y1:topBandY1},200);
+    const hdrCv=makeCell(gray,w,{x0:0,x1:w-1,y0:topBandY0,y1:topBandY1},200,false);
     let dataStartLineIdx=0;
     if(hdrCv){
       await setPsm(wk0,6);
@@ -642,7 +772,6 @@ const GridCore=(function(){
       hdrCv.width=hdrCv.height=0;
       const kScale=Math.max(1.2,Math.min(2.8,52/(topBandY1-topBandY0+1)));
       const pad=18;
-      // 「ロケーション」「商品コード」等の文字位置が見つかれば全体オフセットを補正
       let shiftX=0, foundHeader=false;
       for(const wd of (hRes.data.words||[])){
         const txt=(wd.text||'').replace(/\s+/g,'');
@@ -661,13 +790,11 @@ const GridCore=(function(){
       if(foundHeader && Math.abs(shiftX)<w*0.04){
         colDefs.forEach(c=>{ c.x0+=shiftX; c.x1+=shiftX; });
       }
-      // ヘッダー下線の次の線からデータ行開始
       if(/ロケーション|商品|在庫/.test(hRes.data.text||'')){
         dataStartLineIdx=1;
       }
     }
 
-    // 3. 横罫線ペアから行リストを作成(上下に絶対ズレない)
     const rows=[];
     for(let i=dataStartLineIdx; i<hLines.length-1; i++){
       const y0=Math.round(hLines[i].c + Math.ceil(hLines[i].t/2) + 1);
@@ -678,7 +805,6 @@ const GridCore=(function(){
     }
     if(!rows.length) return null;
 
-    // 4. 各行×各列のマス目をOCR
     const ncol=colDefs.length;
     const nr=rows.length;
     const th=Math.min(215,Math.max(60,GridCore.otsu(gray)));
@@ -696,7 +822,6 @@ const GridCore=(function(){
         };
         rects[i].push(r);
 
-        // 黒画素チェック(空欄セルはOCRスキップ)
         let ink=0;
         for(let y=r.y0;y<=r.y1;y++){
           const rowOff=y*w;
@@ -708,15 +833,14 @@ const GridCore=(function(){
       }
     }
 
-    // 通常文字(ロケーション・商品名称など)の読み取り
+    // 1. 文字項目(ロケーション・商品名称など)
     for(const w0 of pool) await setPsm(w0,7);
     const textTasks=tasks.filter(t=>!colDefs[t.j].isDigit);
     await runPool(pool,textTasks,async(wk,t)=>{
-      const c=makeCell(gray,w,rects[t.i][t.j],th);
+      const c=makeCell(gray,w,rects[t.i][t.j],th,false);
       if(!c) return;
       const res=await wk.recognize(c);
       let val=tidy(res.data.text);
-      // ロケーション列の誤認識補正(例: 1AB00001 の I/l を 1 に、O を 0 に)
       if(colDefs[t.j].key==='loc' && val){
         val=val.replace(/^[Il|]/,'1').replace(/\s+/g,'').toUpperCase();
       }
@@ -725,29 +849,46 @@ const GridCore=(function(){
     },(d,n)=>{ if(id===runId) setStatus(label+': 文字項目を読み取り中... '+d+' / '+n); },id);
     if(id!==runId) return null;
 
-    // 数字項目(商品コード・在庫数など)を数字専用OCRで読み取り(手書き丸印を強力除外)
+    // 2. 数字項目(ケース・ボール・バラ・商品コード): 手書き除去＋数字専用OCR＋空白フォールバック
     const digitTasks=tasks.filter(t=>colDefs[t.j].isDigit);
     await ensureDigitPool();
+    const fallbackTasks=[];
+
     await runPool(digitPool,digitTasks,async(wk,t)=>{
       const r=rects[t.i][t.j];
-      // 在庫数セルは左右端に丸印の線が掛かりやすいため内側を少しトリミング
       const isStock=colDefs[t.j].key.startsWith('stk');
-      const padX=isStock ? Math.round((r.x1-r.x0)*0.10) : 2;
-      const padY=isStock ? Math.round((r.y1-r.y0)*0.10) : 1;
+      const padX=isStock ? Math.round((r.x1-r.x0)*0.08) : 2;
+      const padY=isStock ? Math.round((r.y1-r.y0)*0.06) : 1;
       const subR={x0:r.x0+padX, x1:r.x1-padX, y0:r.y0+padY, y1:r.y1-padY};
-      const c=makeCell(gray,w,subR,th);
+
+      // 手書き除去有効時は丸印・書き込みを消去してからOCR
+      const c=makeCell(gray,w,subR,th, fl.removeHandwriting && isStock);
       if(!c) return;
       const res=await wk.recognize(c);
       let v=tidyDigits(res.data.text);
-      // 丸印の左右端が「1」や「0」として誤認され桁数が異常に増えた場合の補正
-      if(isStock && v.length>=4 && /^0/.test(v)) v=v.replace(/^0+/,'')||'0';
-      if(isStock && v.length>=4 && /0$/.test(v) && v.length>3) v=v.slice(0,-1);
-      cells[t.i][t.j]=v;
       c.width=c.height=0;
-    },(d,n)=>{ if(id===runId) setStatus(label+': 数値・コードを読み取り中... '+d+' / '+n); },id);
+
+      // 消去により空白になった場合、除去なしでもう一度試すフォールバック対象に追加
+      if(!v && fl.removeHandwriting && isStock){
+        fallbackTasks.push({t, subR});
+        return;
+      }
+      cells[t.i][t.j]=v;
+    },(d,n)=>{ if(id===runId) setStatus(label+': 手書き除去＆数値OCR中... '+d+' / '+n); },id);
     if(id!==runId) return null;
 
-    // プレビュー用ガイド画像生成
+    // フォールバック: 手書き除去で消えすぎた場合、丸印ありのまま数字専用で再試行
+    if(fallbackTasks.length){
+      await runPool(digitPool,fallbackTasks,async(wk,fb)=>{
+        const c=makeCell(gray,w,fb.subR,th,false);
+        if(!c) return;
+        const res=await wk.recognize(c);
+        const v=tidyDigits(res.data.text);
+        if(v) cells[fb.t.i][fb.t.j]=v;
+        c.width=c.height=0;
+      },(d,n)=>{ if(id===runId) setStatus(label+': 数値再確認中... '+d+' / '+n); },id);
+    }
+
     const prev=drawGuidePreview(gray,w,h,hLines,colDefs,rows[0].y0,rows[rows.length-1].y1);
 
     return {
@@ -765,7 +906,7 @@ const GridCore=(function(){
     };
   }
 
-  /* ---------- 従来の格子罫線OCR ---------- */
+  /* 従来の格子罫線OCR */
   async function gridOcr(cv,lang,label,id,fl){
     const w=cv.width,h=cv.height;
     setStatus(label+': 罫線を検出中...');
@@ -802,7 +943,7 @@ const GridCore=(function(){
     await ensurePool(lang);
     for(const w0 of pool) await setPsm(w0,7);
     await runPool(pool,tasks,async(wk,t)=>{
-      const c=makeCell(gray,w,rects[t.i][t.j],th);
+      const c=makeCell(gray,w,rects[t.i][t.j],th,fl.removeHandwriting);
       if(!c) return;
       const res=await wk.recognize(c);
       cells[t.i][t.j]=tidy(res.data.text);
@@ -836,7 +977,9 @@ const GridCore=(function(){
     setStatus('中止しました。');
   });
 
-  [ocr.mode,ocr.lang,ocr.layout,ocr.digits,ocr.outside].forEach(el=>el.addEventListener('change',()=>{ if(lastFile) load(lastFile); }));
+  [ocr.mode,ocr.lang,ocr.layout,ocr.digits,ocr.outside,ctl.removeHandwriting].forEach(el=>{
+    el.addEventListener('change',()=>{ if(lastFile) load(lastFile); });
+  });
 
   /* ---------- 読み込み ---------- */
   async function load(file){
@@ -844,7 +987,11 @@ const GridCore=(function(){
     lastFile=file;
     const my=++runId;
     const om=ocr.mode.value, lang=ocr.lang.value, layout=ocr.layout.value;
-    const fl={digits:ocr.digits.checked,outside:ocr.outside.checked};
+    const fl={
+      digits:ocr.digits.checked,
+      outside:ocr.outside.checked,
+      removeHandwriting:ctl.removeHandwriting.checked
+    };
     pdfName=file.name.replace(/\.[^.]+$/,'');
     fileInfo.textContent=file.name+' ('+(file.size/1024/1024).toFixed(2)+' MB)';
     dl.disabled=true; previewPanel.hidden=true; pages=[]; results=[]; note='';
@@ -927,7 +1074,7 @@ const GridCore=(function(){
         setStatus('文字を認識できませんでした。画像が不鮮明な可能性があります。','warn');
         return;
       }
-      if(ocrPages>0) note=' (罫線・列位置ベースで '+gridPages+' ページ抽出しました)';
+      if(ocrPages>0) note=' (手書き除去・列固定で '+gridPages+' ページ抽出しました)';
       current=0;
       rebuild();
     }catch(err){
@@ -1014,12 +1161,10 @@ const GridCore=(function(){
   }
 
   function composeGrid(gp,o){
-    // 棚卸指示リスト専用モードの場合: 指定5項目フィルタ & ヘッダー付与
     if(gp.isInventory && gp.colDefs){
       const idxs=gp.colDefs.map((c,i)=>({c,i})).filter(x=>!o.targetOnly || x.c.target);
       const header=idxs.map(x=>x.c.name);
       const body=gp.cells.map(row=>idxs.map(x=>row[x.i]||''));
-      // 全列空欄のノイズ行は除外
       const filtered=body.filter(r=>r.some(v=>v!==''));
       return [header, ...filtered];
     }
@@ -1033,7 +1178,6 @@ const GridCore=(function(){
     const t=String(v).trim();
     if(numRe.test(t)){
       const plain=t.replace(/,/g,'');
-      // 先頭が0で2桁以上(商品コード 0619099 等)は文字列のまま保持
       if(/^0\d+/.test(plain)) return v;
       if(plain.replace(/[-.]/g,'').length>15) return v;
       const n=Number(plain);
@@ -1138,7 +1282,6 @@ const GridCore=(function(){
       const aoa=[];
       results.forEach((r,idx)=>{
         r.grid.forEach((row,rIdx)=>{
-          // 2ページ目以降は重複する見出し行を省いて連結
           if(idx>0 && r.isInventory && rIdx===0) return;
           aoa.push(row.slice());
         });
