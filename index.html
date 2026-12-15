@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PDF → Excel 変換 Ver4.0</title>
+<title>PDF → Excel 変換  Ver1.15</title>
 <style>
   :root{
     --bg:#eef2ee; --surface:#ffffff; --ink:#1c2420; --sub:#5d6b63; --line:#cfd9d1;
@@ -80,7 +80,7 @@
 <body>
 <div class="wrap">
   <h1>PDF → Excel 変換</h1>
-  <p class="lead">PDF内の文字やスキャン画像から、横罫線と列位置を自動判別して行・列がズレずに .xlsx へ変換します。事前形状計測・手書き邪魔の考慮・上下行検証を経てからExcel化します。</p>
+  <p class="lead">PDF内の文字やスキャン画像から、横罫線と列位置を自動判別して行・列がズレずに .xlsx へ変換します。商品コードおよびケース・ボール・バラの切り出し枠（赤線）を左方向へ調整し、文字欠け・誤読を防止します。</p>
 
   <div class="panel">
     <div id="drop" class="drop" tabindex="0" role="button" aria-label="PDFまたは画像ファイルを選択">
@@ -197,8 +197,8 @@
   <footer>
     使い方のヒント
     <ul>
+      <li>プレビューの赤い枠線を確認し、商品コードやケース・ボール・バラの数字が赤線にかかっていないかチェックできます。</li>
       <li>事前計測で印字数字の高さ・幅・縦横比の傾向を把握し、手書きの丸印や走り線による「13→3」「22→72」「27→1」などの誤変化を抑えてからExcel化します。</li>
-      <li>ケース・ボール・バラの各列は、消去版・元画像版・上下行の傾向を突き合わせて最終値を確定します。</li>
     </ul>
   </footer>
 </div>
@@ -469,7 +469,6 @@ const GridCore=(function(){
     return comps;
   }
 
-  /* 事前読み込み: 印字数字のフォント傾向(高さ・1文字幅・縦横比・密度)を計測 */
   function measureDigitStyle(samples){
     const heights = [];
     const widths = [];
@@ -499,7 +498,6 @@ const GridCore=(function(){
     };
   }
 
-  /* セル内の連結成分から推定桁数と「1」の有無・形状特徴を解析 */
   function analyzeCellShapes(patch, cw, ch, th, style){
     const comps = findComponents(patch, cw, ch, th);
     const refH = (style && style.medH) ? style.medH : (ch * 0.50);
@@ -518,7 +516,6 @@ const GridCore=(function(){
     return { estDigits, hasNarrowLeading, digitCount: digitComps.length };
   }
 
-  /* 手書き邪魔を考慮した丸印・走り線除去 */
   function stripHandwriting(patch, cw, ch, th, style=null, gentleMode=false){
     const out = patch.slice();
     const comps = findComponents(patch, cw, ch, th);
@@ -782,7 +779,6 @@ const GridCore=(function(){
     return {cv, hadCircle, looksLikeTwo, shapeInfo, rawPatch:ex.patch, cw:ex.cw, ch:ex.ch};
   }
 
-  /* 「13→3」「22→72」「27→1」などの誤変化を抑制するセル照合 */
   function chooseBestDigit(cleanedVal, rawVal, hadCircle, looksLikeTwo, shapeInfo, isBallOrBara=false){
     const c = (cleanedVal || '').trim();
     const r = (rawVal || '').trim();
@@ -792,8 +788,6 @@ const GridCore=(function(){
     if(!c) return r;
     if(!r) return c;
 
-    // 1. 「22 → 72」や「2x → 7x」などの誤変化抑制:
-    // 元画像が「22」または先頭「2」の2桁数字で、消去版が「72」など先頭が「7」に化けている場合は元画像側を優先
     if(r.length === 2 && c.length === 2 && /^2/.test(r) && /^7/.test(c) && r[1] === c[1]){
       return r;
     }
@@ -804,14 +798,10 @@ const GridCore=(function(){
       return '2';
     }
 
-    // 2. 「13 → 3」などの先頭「1」欠落抑制:
-    // 消去版が1桁(例: 3)で、元画像版が2桁(例: 13)かつセル幅から2桁相当と推定される場合は元画像側を優先
     if(c.length === 1 && r.length === 2 && r.endsWith(c) && estDigits >= 2){
       return r;
     }
 
-    // 3. 「27 → 1」などの末尾「7」消去・変化抑制:
-    // 元画像版が「27」や「7」を含む数値なのに、消去版で「1」だけになった場合は元画像側を優先
     if(c === '1' && (/7/.test(r) || r.length >= 2)){
       return r;
     }
@@ -819,13 +809,11 @@ const GridCore=(function(){
       return r;
     }
 
-    // 4. ボール・バラ欄で消去版が1文字になったが、元画像に1〜3桁の数値がある場合
     if(isBallOrBara && c.length === 1 && r.length >= 1 && r.length <= 3 && r !== c){
       if(estDigits >= 2 && r.length >= 2) return r;
       if(/7/.test(r)) return r;
     }
 
-    // 5. 丸印検出セルで桁が増えている(丸印の一部が1として残った)場合
     if(hadCircle && c.length > r.length && r.length >= 1){
       return r;
     }
@@ -833,7 +821,6 @@ const GridCore=(function(){
     return c;
   }
 
-  /* Excel化前のケース・ボール・バラ上下行参照＆傾向検証 */
   function refineStockColumnByNeighbors(colValues){
     const out = colValues.slice();
     const nonEmptyLens = colValues.filter(v => v !== '').map(v => String(v).length);
@@ -848,7 +835,6 @@ const GridCore=(function(){
       const prev = (i > 0) ? String(out[i-1] || '').trim() : '';
       const next = (i < out.length-1) ? String(out[i+1] || '').trim() : '';
 
-      // 上下行が1桁中心で、この行だけ2桁になり、先頭または末尾が余分な「1」に見える場合
       if(cur.length > medLen && cur.length >= 2){
         const prevLen = prev ? prev.length : 0;
         const nextLen = next ? next.length : 0;
@@ -860,20 +846,10 @@ const GridCore=(function(){
           }
         }
       }
-
-      // 上下行がともに2桁(例: 12, 14)で、この行だけ1桁(例: 3)になり、かつ前後の数字と近い場合
-      if(cur.length === 1 && prev.length === 2 && next.length === 2){
-        const pPrefix = prev[0];
-        const nPrefix = next[0];
-        if(pPrefix === nPrefix && pPrefix === '1' && Number(cur) >= 2 && Number(cur) <= 9){
-          // 13→3 のような欠損疑いの場合は上下行の桁傾向を参考にしつつ過剰な書き換えは避ける
-        }
-      }
     }
     return out;
   }
 
-  /* 商品コード(7桁)の上下参照補正 */
   function refineSevenDigitCodes(codes){
     const out = codes.slice();
     const valid7 = codes.filter(v => /^\d{7}$/.test(v));
@@ -924,10 +900,6 @@ const GridCore=(function(){
     return out;
   }
 
-  /* =====================================================================
-     ★Excel化前の最終確定パイプライン
-     全列の検証・上下行参照・桁数チェック完了後に、Excel出力用の最終配列を確定する。
-     ===================================================================== */
   function finalizeInventoryGrid(colDefs, rawCells, fl){
     const nr = rawCells.length;
     const cells = rawCells.map(row => row.slice());
@@ -993,20 +965,21 @@ const GridCore=(function(){
     const hLines=GridCore.detectHorizontalLines(bin,w,h);
     if(hLines.length<3) return null;
 
+    // 商品コード(両側を少し左へ)および在庫ケース・ボール・バラ(少し左へ)の枠位置を調整
     let colDefs=[
       {key:'loc',     name:'ロケーション', x0:w*0.015, x1:w*0.095, isDigit:false, target:true},
-      {key:'shelf',   name:'棚区分',       x0:w*0.095, x1:w*0.128, isDigit:false, target:false},
-      {key:'code',    name:'商品コード',   x0:w*0.126, x1:w*0.190, isDigit:true,  target:true},
-      {key:'name',    name:'商品名称',     x0:w*0.190, x1:w*0.425, isDigit:false, target:false},
+      {key:'shelf',   name:'棚区分',       x0:w*0.095, x1:w*0.116, isDigit:false, target:false},
+      {key:'code',    name:'商品コード',   x0:w*0.116, x1:w*0.180, isDigit:true,  target:true},
+      {key:'name',    name:'商品名称',     x0:w*0.180, x1:w*0.425, isDigit:false, target:false},
       {key:'spec',    name:'規格',         x0:w*0.425, x1:w*0.515, isDigit:false, target:false},
       {key:'inCase',  name:'入数ケース',   x0:w*0.520, x1:w*0.553, isDigit:true,  target:false},
-      {key:'inBall',  name:'入数ボール',   x0:w*0.553, x1:w*0.585, isDigit:true,  target:false},
-      {key:'stkCase', name:'在庫ケース',   x0:w*0.588, x1:w*0.635, isDigit:true,  target:true},
-      {key:'stkBall', name:'在庫ボール',   x0:w*0.635, x1:w*0.682, isDigit:true,  target:true},
-      {key:'stkBara', name:'在庫バラ',     x0:w*0.682, x1:w*0.728, isDigit:true,  target:true},
-      {key:'actCase', name:'実績ケース',   x0:w*0.728, x1:w*0.775, isDigit:true,  target:false},
-      {key:'actBall', name:'実績ボール',   x0:w*0.775, x1:w*0.822, isDigit:true,  target:false},
-      {key:'actBara', name:'実績バラ',     x0:w*0.822, x1:w*0.868, isDigit:true,  target:false},
+      {key:'inBall',  name:'入数ボール',   x0:w*0.553, x1:w*0.578, isDigit:true,  target:false},
+      {key:'stkCase', name:'在庫ケース',   x0:w*0.578, x1:w*0.625, isDigit:true,  target:true},
+      {key:'stkBall', name:'在庫ボール',   x0:w*0.625, x1:w*0.672, isDigit:true,  target:true},
+      {key:'stkBara', name:'在庫バラ',     x0:w*0.672, x1:w*0.718, isDigit:true,  target:true},
+      {key:'actCase', name:'実績ケース',   x0:w*0.718, x1:w*0.770, isDigit:true,  target:false},
+      {key:'actBall', name:'実績ボール',   x0:w*0.770, x1:w*0.820, isDigit:true,  target:false},
+      {key:'actBara', name:'実績バラ',     x0:w*0.820, x1:w*0.868, isDigit:true,  target:false},
       {key:'noTag',   name:'棚札無',       x0:w*0.868, x1:w*0.910, isDigit:false, target:false},
       {key:'fresh',   name:'鮮度',         x0:w*0.910, x1:w*0.985, isDigit:false, target:false}
     ];
@@ -1035,8 +1008,8 @@ const GridCore=(function(){
           foundHeader=true;
         }
         if(/商品コード/.test(txt)){
-          colDefs[2].x0 = Math.max(w*0.11, realX0 - 8);
-          colDefs[2].x1 = Math.min(w*0.215, realX1 + 8);
+          colDefs[2].x0 = Math.max(w*0.105, realX0 - 12);
+          colDefs[2].x1 = Math.min(w*0.205, realX1 - 2);
           foundHeader=true;
         }
       }
@@ -1092,7 +1065,6 @@ const GridCore=(function(){
       }
     }
 
-    // 1. 事前読み込み: 印字数字のフォント・形状傾向を把握
     setStatus(label+': 印字数字のフォント傾向を事前把握中...');
     const pageStyle=GridCore.measureDigitStyle(digitSamples);
     const calibLimit = fl.calibPages==='all' ? Infinity : parseInt(fl.calibPages,10);
@@ -1101,7 +1073,6 @@ const GridCore=(function(){
     }
     const activeStyle = (fl.calibPages==='all') ? pageStyle : (sharedDigitStyle || pageStyle);
 
-    // 2. 文字項目
     for(const w0 of pool) await setPsm(w0,7);
     const textTasks=tasks.filter(t=>!colDefs[t.j].isDigit);
     await runPool(pool,textTasks,async(wk,t)=>{
@@ -1117,7 +1088,6 @@ const GridCore=(function(){
     },(d,n)=>{ if(id===runId) setStatus(label+': 文字項目を読み取り中... '+d+' / '+n); },id);
     if(id!==runId) return null;
 
-    // 3. 数字項目(ケース・ボール・バラ・商品コード)
     const digitTasks=tasks.filter(t=>colDefs[t.j].isDigit);
     await ensureDigitPool();
     const compareTasks=[];
@@ -1163,7 +1133,6 @@ const GridCore=(function(){
     },(d,n)=>{ if(id===runId) setStatus(label+': 数値・コードOCR中... '+d+' / '+n); },id);
     if(id!==runId) return null;
 
-    // 4. 手書き邪魔考慮＋元画像照合(「13→3」「22→72」「27→1」等の誤変化抑制)
     if(compareTasks.length){
       await runPool(digitPool,compareTasks,async(wk,item)=>{
         const rawObj=makeCell(gray,w,item.subR,th,false,null,false,1.15,24);
@@ -1179,13 +1148,12 @@ const GridCore=(function(){
       },(d,n)=>{ if(id===runId) setStatus(label+': 手書き邪魔考慮・元画像照合中... '+d+' / '+n); },id);
     }
 
-    // 5. 商品コード(7桁)の再読み込み
     const codeColIdx=colDefs.findIndex(c=>c.key==='code');
     if(fl.fixCode7 && codeColIdx>=0 && codeRetryTasks.length){
       await runPool(digitPool,codeRetryTasks,async(wk,rt)=>{
         const wideR={
-          x0:Math.max(0, rt.subR.x0-4),
-          x1:Math.min(w-1, rt.subR.x1+4),
+          x0:Math.max(0, rt.subR.x0-5),
+          x1:Math.min(w-1, rt.subR.x1+3),
           y0:rt.subR.y0,
           y1:rt.subR.y1
         };
@@ -1201,7 +1169,6 @@ const GridCore=(function(){
       },(d,n)=>{ if(id===runId) setStatus(label+': 7桁商品コードを再読込中... '+d+' / '+n); },id);
     }
 
-    // 6. Excel化前の最終整合検証(上下行参照・7桁コード検証)
     setStatus(label+': 上下行傾向・桁数を検証してExcel用データを確定中...');
     const finalCells = finalizeInventoryGrid(colDefs, cells, fl);
 
@@ -1390,7 +1357,7 @@ const GridCore=(function(){
         setStatus('文字を認識できませんでした。画像が不鮮明な可能性があります。','warn');
         return;
       }
-      if(ocrPages>0) note=' (フォント傾向把握＆上下検証後に '+gridPages+' ページExcel化データを確定)';
+      if(ocrPages>0) note=' (赤線位置調整＆上下検証後に '+gridPages+' ページExcel化データを確定)';
       current=0;
       rebuild();
     }catch(err){
