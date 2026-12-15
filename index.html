@@ -135,6 +135,14 @@
         <small>自動判別は、文字同士の間隔と位置をもとに列を分けます。</small>
       </div>
       <div class="opt">
+        <label class="t" for="colMethod">列の位置の決め方(文字位置で判別する場合)</label>
+        <select id="colMethod">
+          <option value="span" selected>文字の範囲の重なりで判別(高精度・推奨)</option>
+          <option value="left">左端の位置でそろえる(従来方式)</option>
+        </select>
+        <small>右揃えの数字や中央揃えの文字が混ざる表は「重なり」のほうが正確にそろいます。変更するとプレビューがすぐ更新されます。</small>
+      </div>
+      <div class="opt">
         <label class="t" for="gap">列を分ける間隔</label>
         <div class="range"><input id="gap" type="range" min="0.3" max="4" step="0.1" value="1.2"><output id="gapV">1.2</output></div>
         <small>小さいほど細かく分割、大きいほど1セルにまとまります(文字の高さに対する倍率)。</small>
@@ -142,7 +150,7 @@
       <div class="opt">
         <label class="t" for="colTol">列位置のずれ許容</label>
         <div class="range"><input id="colTol" type="range" min="2" max="30" step="1" value="8"><output id="colTolV">8</output></div>
-        <small>左端がこの範囲(pt)内にあるセルを同じ列にそろえます。</small>
+        <small>「重なり」方式では、この値(pt)より狭い隙間は列の区切りとして扱いません。「左端」方式では、左端がこの範囲内のセルを同じ列にそろえます。</small>
       </div>
       <div class="opt">
         <label class="t" for="yTol">行の高さ許容</label>
@@ -155,6 +163,15 @@
           <option value="page" selected>ページごとにシートを作る</option>
           <option value="single">すべて1シートにまとめる(先頭列にページ番号)</option>
         </select>
+      </div>
+      <div class="opt">
+        <label class="t" for="blank">空白の行</label>
+        <select id="blank">
+          <option value="keep" selected>削除しない(そのまま残す)</option>
+          <option value="collapse">連続する空白行を1行にまとめる</option>
+          <option value="remove">すべて削除する</option>
+        </select>
+        <small>セルがすべて空欄の行が対象です。変更するとプレビューもすぐ更新されます。</small>
       </div>
       <div class="opt">
         <label class="check"><input id="num" type="checkbox" checked><span><b>数字を数値セルにする</b><small>1,234 や -56.7 を数値に変換します。先頭が0の番号(例: 0123)は文字のままです。</small></span></label>
@@ -185,6 +202,8 @@
       <li>スキャン書類は「罫線を検出してマス目どおりに割り当て」のまま読み込むと、空欄のマスも空欄のまま、行・列がずれずにExcelに入ります。</li>
       <li>罫線の検出結果は、プレビュー上の「罫線の検出結果を確認」で見られます。線がずれている場合は、まっすぐスキャンし直すか、解像度の高いPDFでお試しください。</li>
       <li>文字位置で判別する場合は、列が細かく分かれすぎるなら「列を分ける間隔」を大きく、くっつくなら小さくしてください(設定を変えるとプレビューはすぐ更新されます)。</li>
+      <li>右揃えの金額や中央揃えの見出しがあって列がずれる場合は、「列の位置の決め方」を「文字の範囲の重なり」にしてください。それでもずれるときは「列位置のずれ許容」を小さく(隙間の狭い列を分けたいとき)、または大きく(1列が分かれすぎるとき)調整します。</li>
+      <li>空白行が多すぎるときは「空白の行」を設定してください。すべて削除するか、連続する空白を1行にまとめられます。</li>
       <li>プレビューは各ページ先頭200行まで表示します。ダウンロードするExcelには全行が入ります。</li>
       <li>OCRは精度が100%ではありません。薄い文字や小さい文字は誤認識しやすいので、出力後に確認してください。</li>
     </ul>
@@ -391,7 +410,7 @@ const GridCore=(function(){
   const drop=$('drop'), fileIn=$('file'), fileInfo=$('fileInfo'), prog=$('prog');
   const dl=$('dl'), statusEl=$('status'), previewPanel=$('previewPanel'), tabs=$('tabs'), tbl=$('tbl');
   const gridView=$('gridView'), gridHolder=$('gridHolder');
-  const ctl={mode:$('mode'),gap:$('gap'),colTol:$('colTol'),yTol:$('yTol'),sheetMode:$('sheetMode'),num:$('num')};
+  const ctl={mode:$('mode'),colMethod:$('colMethod'),gap:$('gap'),colTol:$('colTol'),yTol:$('yTol'),sheetMode:$('sheetMode'),blank:$('blank'),num:$('num')};
 
   let pdfName='', pages=[];   // pages: [{no, items, ocr, gp}]  gp = 罫線ベースで読んだページ
   let results=[];             // [{no, ocr, grid, prev}]
@@ -697,7 +716,7 @@ const GridCore=(function(){
       }
     }
     const prev=previewCanvas(gray,w,h,g,cc);
-    return {cells:cells,rowY:cc.rows.map(r=>r.y0),colX:cc.cols.map(c=>c.x0),ncols:ncol,yTop:g.yTop,yBot:g.yBot,out:out,prev:prev,nTasks:total};
+    return {cells:cells,rowY:cc.rows.map(r=>r.y0),colX:cc.cols.map(c=>c.x0),colR:cc.cols.map(c=>c.x1),imgW:w,ncols:ncol,yTop:g.yTop,yBot:g.yBot,out:out,prev:prev,nTasks:total};
   }
 
   cancelBtn.addEventListener('click',()=>{
@@ -815,6 +834,8 @@ const GridCore=(function(){
   function opts(){
     return {
       mode:ctl.mode.value,
+      colMethod:ctl.colMethod.value,
+      blank:ctl.blank.value,
       gap:parseFloat(ctl.gap.value),
       colTol:parseFloat(ctl.colTol.value),
       yTol:parseFloat(ctl.yTol.value),
@@ -832,7 +853,8 @@ const GridCore=(function(){
       const last=rows[rows.length-1];
       if(last && Math.abs(last.y-it.y)<=Math.max(2,Math.min(last.h,it.h)*o.yTol)){
         last.items.push(it); last.h=Math.max(last.h,it.h);
-      } else rows.push({y:it.y,h:it.h,items:[it]});
+        last.sy+=it.y; last.y=last.sy/last.items.length;      // 行の位置は所属する文字の平均(少しずつずれても同じ行にまとまる)
+      } else rows.push({y:it.y,sy:it.y,h:it.h,items:[it]});
     }
     for(const r of rows){
       r.items.sort((a,b)=>a.x-b.x);
@@ -862,7 +884,34 @@ const GridCore=(function(){
       return rows.map(r=>[r.cells.map(c=>c.s).join(' ')]);
     }
 
-    // 左端の位置を集めて列を決める
+    // 高精度: 文字の範囲(左端〜右端)の重なりから列の帯を決める
+    if(o.colMethod==='span'){
+      const bands=columnBands(rows,o.colTol);
+      if(bands && bands.length>=1){
+        const bandOf=c=>{
+          let best=0,bd=Infinity;
+          for(let i=0;i<bands.length;i++){
+            const b=bands[i];
+            const d=c.x0<b.a?b.a-c.x0:(c.x0>b.b?c.x0-b.b:0);
+            if(d<bd){bd=d;best=i;}
+          }
+          return best;
+        };
+        const grid=[];
+        for(const r of rows){
+          const line=[]; let minCol=0;
+          for(const c of r.cells){
+            let col=Math.max(bandOf(c),minCol);
+            while(line[col]!==undefined) col++;
+            line[col]=c.s; minCol=col+1;
+          }
+          grid.push(line);
+        }
+        return grid;
+      }
+    }
+
+    // 従来方式: 左端の位置を集めて列を決める
     const xs=[];
     rows.forEach(r=>r.cells.forEach(c=>xs.push(c.x0)));
     xs.sort((a,b)=>a-b);
@@ -895,12 +944,79 @@ const GridCore=(function(){
     return grid;
   }
 
+  /* 列の帯を求める: 2セル以上ある行の「文字の範囲」を重ねて、どの行にも文字がない縦の隙間(tol pt以上)で列を区切る。
+     右揃え・中央揃えの列でも、範囲が重なるので同じ列にまとまる。 */
+  function columnBands(rows,tol){
+    const multi=rows.filter(r=>r.cells.length>=2);
+    if(multi.length<2) return null;
+    let minX=Infinity,maxX=-Infinity,total=0;
+    multi.forEach(r=>r.cells.forEach(c=>{ if(c.x0<minX)minX=c.x0; if(c.x1>maxX)maxX=c.x1; total++; }));
+    if(!isFinite(minX)||!(maxX>minX)) return null;
+    // 表の大部分にまたがる長い文字(タイトルや注記)が少数あるときは、列の判定から外す
+    const wideLim=0.6*(maxX-minX);
+    let wide=0;
+    multi.forEach(r=>r.cells.forEach(c=>{ if(c.x1-c.x0>wideLim) wide++; }));
+    const skipWide = wide>0 && wide<=0.2*total;
+    const R=2;                                   // 0.5pt 単位で数える
+    const n=Math.ceil((maxX-minX)*R)+3;
+    const diff=new Int32Array(n+2);
+    multi.forEach(r=>r.cells.forEach(c=>{
+      if(skipWide && c.x1-c.x0>wideLim) return;
+      const a=Math.max(0,Math.floor((c.x0-minX)*R));
+      const b=Math.min(n-1,Math.max(a,Math.ceil((c.x1-minX)*R)));
+      diff[a]++; diff[b+1]--;
+    }));
+    const thr = multi.length>=25 ? Math.floor(multi.length*0.04) : 0;   // 少数の例外(はみ出した文字)は無視
+    const bands=[]; let s0=-1,e0=-1,cov=0;
+    for(let i=0;i<n;i++){
+      cov+=diff[i];
+      if(cov>thr){
+        if(s0<0){ s0=i; e0=i; }
+        else if((i-e0-1)/R>=tol){ bands.push({a:minX+s0/R,b:minX+(e0+1)/R}); s0=i; e0=i; }
+        else e0=i;
+      }
+    }
+    if(s0>=0) bands.push({a:minX+s0/R,b:minX+(e0+1)/R});
+    return bands.length?bands:null;
+  }
+
+  /* 空白の行(すべて空欄)の処理: keep=そのまま / collapse=連続を1行にまとめる / remove=すべて削除 */
+  function isBlankRow(row){
+    for(let i=0;i<row.length;i++){
+      const v=row[i];
+      if(v!==undefined && v!==null && String(v).trim()!=='') return false;
+    }
+    return true;
+  }
+  function applyBlank(grid,mode){
+    if(mode!=='collapse' && mode!=='remove') return grid;
+    const out=[]; let prevBlank=false;
+    for(const row of grid){
+      if(isBlankRow(row)){
+        if(mode==='collapse' && !prevBlank && out.length) out.push([]);
+        prevBlank=true;
+      } else { out.push(row); prevBlank=false; }
+    }
+    while(out.length && isBlankRow(out[out.length-1])) out.pop();   // 末尾の空白行は不要
+    return out;
+  }
+
   /* 罫線ベースのページ: 表のマス目 + 表の外側の文字(表の列に合わせて前後の行に入れる) */
   function composeGrid(gp,o){
     const lines=gp.cells.map((line,i)=>({y:gp.rowY[i],line:line.slice()}));
     if(gp.out && gp.out.length){
       const rows=buildRows(gp.out,{mode:'auto',gap:o.gap,yTol:o.yTol});
-      const colOf=x=>{ let j=0; for(let k=0;k<gp.colX.length;k++) if(gp.colX[k]<=x+6) j=k; return j; };
+      const tol=Math.max(6,(gp.imgW||1000)*0.004);
+      const colOf=x=>{            // 文字の左端が入るマスを選ぶ(どのマスにも入らなければ最も近いマス)
+        let best=0,bd=Infinity;
+        for(let k=0;k<gp.colX.length;k++){
+          const L=gp.colX[k];
+          const R=(gp.colR&&gp.colR[k]!==undefined)?gp.colR[k]:L+1e9;
+          const d=x<L-tol?L-x:(x>R?x-R:0);
+          if(d<bd){bd=d;best=k;}
+        }
+        return best;
+      };
       for(const r of rows){
         const line=[];
         for(const c of r.cells){
@@ -933,13 +1049,19 @@ const GridCore=(function(){
   function rebuild(){
     if(!pages.length) return;
     const o=opts();
+    let removed=0;
     results=pages.map(p=>{
       const g=p.gp ? composeGrid(p.gp,o) : buildGrid(p.items,o);
-      return {no:p.no,ocr:!!p.ocr,grid:g.map(row=>{ const out=[]; for(let i=0;i<row.length;i++) out.push(convert(row[i],o)); return out; }),prev:p.gp?p.gp.prev:null};
+      let grid=g.map(row=>{ const out=[]; for(let i=0;i<row.length;i++) out.push(convert(row[i],o)); return out; });
+      const before=grid.length;
+      grid=applyBlank(grid,o.blank);
+      removed+=before-grid.length;
+      return {no:p.no,ocr:!!p.ocr,grid:grid,prev:p.gp?p.gp.prev:null};
     });
+    if(current>=results.length) current=0;
     renderTabs(); renderPreview();
     const rowsTotal=results.reduce((a,r)=>a+r.grid.length,0);
-    setStatus(pages.length+' ページ / '+rowsTotal+' 行を変換しました。'+note);
+    setStatus(pages.length+' ページ / '+rowsTotal+' 行を変換しました。'+(removed>0?'(空白行を '+removed+' 行減らしました)':'')+note);
     dl.disabled=false;
     previewPanel.hidden=false;
   }
@@ -1018,7 +1140,10 @@ const GridCore=(function(){
     const wb=XLSX.utils.book_new();
     if(o.sheetMode==='single'){
       const aoa=[];
-      results.forEach(r=>r.grid.forEach(row=>{ const line=[r.no]; for(let i=0;i<row.length;i++) line.push(row[i]); aoa.push(line); }));
+      results.forEach(r=>r.grid.forEach(row=>{
+        if(o.blank==='collapse' && isBlankRow(row)){ aoa.push([]); return; }   // まとめた空白行にはページ番号を入れない
+        const line=[r.no]; for(let i=0;i<row.length;i++) line.push(row[i]); aoa.push(line);
+      }));
       XLSX.utils.book_append_sheet(wb,sheetFrom(aoa),'全ページ');
     } else {
       results.forEach(r=>{
