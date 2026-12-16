@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PDF → Excel 変換 Ver4.4</title>
+<title>PDF → Excel 変換 Ver4.5</title>
 <style>
   :root{
     --bg:#eef2ee; --surface:#ffffff; --ink:#1c2420; --sub:#5d6b63; --line:#cfd9d1;
@@ -153,6 +153,17 @@
         </select>
       </div>
       <div class="opt">
+        <label class="check"><input id="pageLine" type="checkbox" checked><span><b>ページの切り替わり行に太い下線を引く</b><small>1シートにまとめた時、各ページの最後の行に格子の太線を入れて区切りを分かりやすくします。</small></span></label>
+      </div>
+      <div class="opt">
+        <label class="t" for="accuracy">読み取り精度</label>
+        <select id="accuracy">
+          <option value="high" selected>高精度(罫線残り除去・濃度補正・低信頼セルの再読取と多数決)</option>
+          <option value="std">標準(従来どおり・高速)</option>
+        </select>
+        <small>高精度は時間が少し増えますが、薄いFAX・かすれ文字の誤読を減らします。</small>
+      </div>
+      <div class="opt">
         <label class="check"><input id="num" type="checkbox" checked><span><b>数字を数値セルにする</b><small>在庫数などを数値に変換します。先頭が0のコード(例: 0619099)は文字のまま保持します。</small></span></label>
       </div>
       <div class="opt">
@@ -198,13 +209,15 @@
     使い方のヒント
     <ul>
       <li>商品コード列の右ラインを約2mm左へ、ケース列の左ラインを約2mm左・右ラインを約3mm左へ調整しています。</li>
+      <li>1シートにまとめた場合、各ページの最後の行にExcelの太い下線(格子)を入れてページの切れ目が分かるようにしています。</li>
       <li>青線（横罫線）から約3mm上に数字の中心がある前提で文字成分を保護・照合し、誤読や欠損を抑えてからExcel化します。</li>
     </ul>
   </footer>
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
+<script>window.XLSX_STYLED=!!window.XLSX;if(!window.XLSX)document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"><\/script>');</script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script>
 /* ===== 罫線・行検出・事前フォント傾向計測＆手書き除去コア ===== */
@@ -612,7 +625,7 @@ const GridCore=(function(){
     mode:$('mode'),gap:$('gap'),colTol:$('colTol'),yTol:$('yTol'),
     sheetMode:$('sheetMode'),num:$('num'),targetOnly:$('targetOnly'),
     removeHandwriting:$('removeHandwriting'),calibPages:$('calibPages'),
-    fixCode7:$('fixCode7')
+    fixCode7:$('fixCode7'),pageLine:$('pageLine'),accuracy:$('accuracy')
   };
 
   let pdfName='', pages=[];
@@ -662,7 +675,7 @@ const GridCore=(function(){
     if(!window.Tesseract) throw new Error('OCRライブラリを読み込めませんでした。');
     if(pool.length && poolLang===lang) return;
     await killPool();
-    const mk=i=>Tesseract.createWorker(lang,1,{logger:m=>{ if(i===0 && ocrProgCb) ocrProgCb(m); }});
+    const mk=async i=>{ const w=await Tesseract.createWorker(lang,1,{logger:m=>{ if(i===0 && ocrProgCb) ocrProgCb(m); }}); try{ await w.setParameters({user_defined_dpi:'300'}); }catch(e){} return w; };
     const first=await mk(0);
     const n=poolSize();
     const rest=await Promise.all(Array.from({length:n-1},(_,i)=>mk(i+1)));
@@ -673,7 +686,7 @@ const GridCore=(function(){
     const n=Math.min(2,poolSize());
     digitPool=await Promise.all(Array.from({length:n},async()=>{
       const w=await Tesseract.createWorker('eng',1,{});
-      await w.setParameters({tessedit_pageseg_mode:'7',tessedit_char_whitelist:'0123456789'});
+      await w.setParameters({tessedit_pageseg_mode:'7',tessedit_char_whitelist:'0123456789',user_defined_dpi:'300'});
       w._psm='7';
       return w;
     }));
@@ -765,6 +778,75 @@ const GridCore=(function(){
     return out;
   }
 
+  let enhanceOn=true;
+  function stretchPatch(p){
+    const h=new Uint32Array(256), n=p.length;
+    for(let i=0;i<n;i++) h[p[i]]++;
+    const at=q=>{ let a=0; const t=n*q; for(let v=0;v<256;v++){ a+=h[v]; if(a>=t) return v; } return 255; };
+    const lo=at(0.005), hi=at(0.7);
+    if(hi-lo<40) return p;
+    const o=new Uint8Array(n), k=255/(hi-lo);
+    for(let i=0;i<n;i++){ const v=(p[i]-lo)*k; o[i]=v<0?0:(v>255?255:v); }
+    return o;
+  }
+  function eraseRules(p,cw,ch,th){
+    const o=p.slice(), E=5;
+    for(let x=0;x<cw;x++){
+      if(x>=E && x<cw-E) continue;
+      let c=0; for(let y=0;y<ch;y++) if(p[y*cw+x]<=th) c++;
+      if(c>=0.8*ch) for(let y=0;y<ch;y++) o[y*cw+x]=255;
+    }
+    for(let y=0;y<ch;y++){
+      if(y>=4 && y<ch-4) continue;
+      let c=0; for(let x=0;x<cw;x++) if(p[y*cw+x]<=th) c++;
+      if(c>=0.8*cw) for(let x=0;x<cw;x++) o[y*cw+x]=255;
+    }
+    return o;
+  }
+  function binPatch(p){
+    const th=Math.min(235,GridCore.otsu(p)+10), o=new Uint8Array(p.length);
+    for(let i=0;i<p.length;i++) o[i]=p[i]<=th?0:255;
+    return o;
+  }
+  function dilatePatch(b,cw,ch){
+    const o=b.slice();
+    for(let y=0;y<ch;y++) for(let x=0;x<cw;x++){
+      const i=y*cw+x; if(b[i]===0) continue;
+      if((x>0&&b[i-1]===0)||(x<cw-1&&b[i+1]===0)||(y>0&&b[i-cw]===0)||(y<ch-1&&b[i+cw]===0)) o[i]=0;
+    }
+    return o;
+  }
+  async function recogOne(wk,work,obj,sb,pad,digits){
+    const cv=buildCanvasFromWorkPatch(work,obj.cw,obj.ch,sb,pad);
+    const r=await wk.recognize(cv); cv.width=cv.height=0;
+    return {v:digits?tidyDigits(r.data.text):tidy(r.data.text), c:r.data.confidence||0};
+  }
+  /* 数字セル: 信頼度が低い時だけ二値化・太らせ画像で再読取し、多数決で確定 */
+  async function voteDigits(wk,obj,fl,sb,pad){
+    const r1=await wk.recognize(obj.cv);
+    const a={v:tidyDigits(r1.data.text),c:r1.data.confidence||0};
+    if(!fl.accHigh || !obj.work || (a.v && a.c>=88)) return a.v;
+    const bp=binPatch(obj.work);
+    const b=await recogOne(wk,bp,obj,sb,pad,true);
+    if(a.v && a.v===b.v) return a.v;
+    const c=await recogOne(wk,dilatePatch(bp,obj.cw,obj.ch),obj,sb,pad,true);
+    const sc={};
+    [a,b,c].forEach(x=>{ if(x.v) sc[x.v]=(sc[x.v]||0)+x.c+10; });
+    let best='', bs=-1;
+    for(const k in sc) if(sc[k]>bs){ bs=sc[k]; best=k; }
+    return best;
+  }
+  /* 文字セル: 信頼度が低い時だけ二値化画像で再読取 */
+  async function recogT(wk,obj,fl,sb,pad){
+    const r1=await wk.recognize(obj.cv);
+    let v=tidy(r1.data.text); const c=r1.data.confidence||0;
+    if(fl.accHigh && obj.work && c<65){
+      const b=await recogOne(wk,binPatch(obj.work),obj,sb,pad,false);
+      if(b.v && (!v || b.c>c)) v=b.v;
+    }
+    return v;
+  }
+
   function makeCell(gray,w,r,th,cleanHandwriting=false,style=null,gentleMode=false,scaleBoost=1.0,pad=18,expectedCenterYGlobal=null){
     let x0=r.x0,x1=r.x1,y0=r.y0,y1=r.y1;
     const dk=(x,y)=>gray[y*w+x]<=th;
@@ -772,6 +854,7 @@ const GridCore=(function(){
     for(let k=0;k<6 && y1-y0>8;k++){ let c=0; for(let x=x0;x<=x1;x++) if(dk(x,y1)) c++; if(c>0.4*(x1-x0+1)) y1--; else break; }
     const ex=extractPatch(gray,w,{x0,x1,y0,y1});
     if(!ex) return null;
+    if(enhanceOn) ex.patch=eraseRules(ex.patch,ex.cw,ex.ch,th);
 
     const shapeInfo=GridCore.analyzeCellShapes(ex.patch,ex.cw,ex.ch,th,style);
     const localCenterY = (typeof expectedCenterYGlobal === 'number') ? (expectedCenterYGlobal - ex.y0) : null;
@@ -784,8 +867,9 @@ const GridCore=(function(){
       hadCircle=res.hadCircle;
       looksLikeTwo=res.looksLikeTwo;
     }
+    if(enhanceOn) work=stretchPatch(work);
     const cv=buildCanvasFromWorkPatch(work,ex.cw,ex.ch,scaleBoost,pad);
-    return {cv, hadCircle, looksLikeTwo, shapeInfo, rawPatch:ex.patch, cw:ex.cw, ch:ex.ch};
+    return {cv, work, hadCircle, looksLikeTwo, shapeInfo, rawPatch:ex.patch, cw:ex.cw, ch:ex.ch};
   }
 
   function chooseBestDigit(cleanedVal, rawVal, hadCircle, looksLikeTwo, shapeInfo, isBallOrBara=false){
@@ -1100,8 +1184,7 @@ const GridCore=(function(){
     await runPool(pool,textTasks,async(wk,t)=>{
       const obj=makeCell(gray,w,rects[t.i][t.j],th,false,null,false,1.0,18,rects[t.i][t.j].expectedCenterY);
       if(!obj) return;
-      const res=await wk.recognize(obj.cv);
-      let val=tidy(res.data.text);
+      let val=await recogT(wk,obj,fl,1.0,18);
       if(colDefs[t.j].key==='loc' && val){
         val=val.replace(/^[Il|]/,'1').replace(/\s+/g,'').toUpperCase();
       }
@@ -1141,8 +1224,7 @@ const GridCore=(function(){
         subR.expectedCenterY
       );
       if(!obj) return;
-      const res=await wk.recognize(obj.cv);
-      const val=tidyDigits(res.data.text);
+      const val=await voteDigits(wk,obj,fl,1.0,18);
       obj.cv.width=obj.cv.height=0;
 
       if(isCode){
@@ -1169,8 +1251,7 @@ const GridCore=(function(){
         const rawObj=makeCell(gray,w,item.subR,th,false,null,false,1.15,24,item.subR.expectedCenterY);
         let rawVal='';
         if(rawObj){
-          const rRes=await wk.recognize(rawObj.cv);
-          rawVal=tidyDigits(rRes.data.text);
+          rawVal=await voteDigits(wk,rawObj,fl,1.15,24);
           rawObj.cv.width=rawObj.cv.height=0;
         }
         cells[item.t.i][item.t.j]=chooseBestDigit(
@@ -1259,8 +1340,7 @@ const GridCore=(function(){
     await runPool(pool,tasks,async(wk,t)=>{
       const obj=makeCell(gray,w,rects[t.i][t.j],th,fl.removeHandwriting,null,true,1.0,18);
       if(!obj) return;
-      const res=await wk.recognize(obj.cv);
-      cells[t.i][t.j]=tidy(res.data.text);
+      cells[t.i][t.j]=await recogT(wk,obj,fl,1.0,18);
       obj.cv.width=obj.cv.height=0;
     },(d,n)=>{ if(id===runId) setStatus(label+': マス目を読み取り中... '+d+' / '+n); },id);
 
@@ -1290,7 +1370,7 @@ const GridCore=(function(){
     setStatus('中止しました。');
   });
 
-  [ocr.mode,ocr.lang,ocr.layout,ocr.digits,ocr.outside,ctl.removeHandwriting,ctl.calibPages,ctl.fixCode7].forEach(el=>{
+  [ocr.mode,ocr.lang,ocr.layout,ocr.digits,ocr.outside,ctl.removeHandwriting,ctl.calibPages,ctl.fixCode7,ctl.accuracy].forEach(el=>{
     el.addEventListener('change',()=>{ if(lastFile) load(lastFile); });
   });
 
@@ -1305,8 +1385,10 @@ const GridCore=(function(){
       outside:ocr.outside.checked,
       removeHandwriting:ctl.removeHandwriting.checked,
       calibPages:ctl.calibPages.value,
-      fixCode7:ctl.fixCode7.checked
+      fixCode7:ctl.fixCode7.checked,
+      accHigh:ctl.accuracy.value==='high'
     };
+    enhanceOn=fl.accHigh;
     pdfName=file.name.replace(/\.[^.]+$/,'');
     fileInfo.textContent=file.name+' ('+(file.size/1024/1024).toFixed(2)+' MB)';
     dl.disabled=true; previewPanel.hidden=true; pages=[]; results=[]; note='';
@@ -1409,7 +1491,8 @@ const GridCore=(function(){
       yTol:parseFloat(ctl.yTol.value),
       sheetMode:ctl.sheetMode.value,
       num:ctl.num.checked,
-      targetOnly:ctl.targetOnly.checked
+      targetOnly:ctl.targetOnly.checked,
+      pageLine:ctl.pageLine.checked
     };
   }
 
@@ -1575,7 +1658,7 @@ const GridCore=(function(){
     for(const ch of s) w+= ch.charCodeAt(0)>255 ? 2 : 1;
     return w;
   }
-  function sheetFrom(aoa){
+  function sheetFrom(aoa,breaks){
     const clean=aoa.map(r=>r.map(v=>(v===undefined||v==='')?null:v));
     const ws=XLSX.utils.aoa_to_sheet(clean);
     const cols=Math.max(0,...aoa.map(r=>r.length));
@@ -1586,6 +1669,15 @@ const GridCore=(function(){
       widths.push({wch:Math.min(m+3,60)});
     }
     ws['!cols']=widths;
+    if(breaks && breaks.length && window.XLSX_STYLED){
+      const thick={style:'thick',color:{rgb:'000000'}};
+      const put=(r,c,side)=>{
+        const a=XLSX.utils.encode_cell({r:r,c:c});
+        if(!ws[a]) ws[a]={t:'z'};
+        ws[a].s=ws[a].s||{}; ws[a].s.border=ws[a].s.border||{}; ws[a].s.border[side]=thick;
+      };
+      breaks.forEach(r=>{ for(let c=0;c<cols;c++){ put(r,c,'bottom'); if(r+1<aoa.length) put(r+1,c,'top'); } });
+    }
     return ws;
   }
 
@@ -1594,14 +1686,18 @@ const GridCore=(function(){
     const o=opts();
     const wb=XLSX.utils.book_new();
     if(o.sheetMode==='single'){
-      const aoa=[];
+      const aoa=[], breaks=[];
       results.forEach((r,idx)=>{
+        const start=aoa.length;
         r.grid.forEach((row,rIdx)=>{
           if(idx>0 && r.isInventory && rIdx===0) return;
           aoa.push(row.slice());
         });
+        if(o.pageLine && aoa.length>start) breaks.push(aoa.length-1);
       });
-      XLSX.utils.book_append_sheet(wb,sheetFrom(aoa),'棚卸データ');
+      while(breaks.length && breaks[breaks.length-1]>=aoa.length-1) breaks.pop();
+      XLSX.utils.book_append_sheet(wb,sheetFrom(aoa,breaks),'棚卸データ');
+      if(o.pageLine && breaks.length && !window.XLSX_STYLED){ setStatus('太線用ライブラリを読み込めなかったため、ページ区切りの太線なしで出力しました。','warn'); XLSX.writeFile(wb,(pdfName||'棚卸指示リスト')+'.xlsx'); return; }
     } else {
       results.forEach(r=>{
         XLSX.utils.book_append_sheet(wb,sheetFrom(r.grid.length?r.grid:[['']]),'Page'+r.no);
